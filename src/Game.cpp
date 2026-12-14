@@ -9,6 +9,7 @@ namespace ew {
 
 namespace {
 constexpr float TWO_PI = 6.2831853f;
+constexpr float PI_F = 3.14159265f;
 const RGB FIRE_COL  {255, 140, 40};
 const RGB FIRE_HOT  {255, 220, 90};
 const RGB WATER_COL {90, 190, 255};
@@ -17,8 +18,13 @@ const RGB WATER_LITE{200, 240, 255};
 RGB teamColor(Empire e) { return e == Empire::Fire ? FIRE_COL : WATER_COL; }
 
 const char* REGION_NAMES[NUM_REGIONS] = {
-    "Ashmoor", "Stormvale", "Redcliff", "Bluehaven", "Ironhold", "Goldmere",
-    "Highgate", "Dawnreach", "Duskwood", "Frostfen", "Sunspire", "Tidewatch"};
+    "Ashmoor", "Stormvale", "Redcliff", "Bluehaven", "Ironhold", "Goldmere", "Highgate", "Dawnreach",
+    "Duskwood", "Frostfen", "Sunspire", "Tidewatch", "Silverfall", "Stonehelm", "Wolfsrest", "Marrowgate"};
+
+Vec2 rotv(Vec2 v, float a) {
+    float c = std::cos(a), s = std::sin(a);
+    return {v.x * c - v.y * s, v.x * s + v.y * c};
+}
 
 const int DX4[4] = {1, -1, 0, 0};
 const int DY4[4] = {0, 0, 1, -1};
@@ -36,12 +42,15 @@ Game::Game(uint32_t seed, bool fx) : effects(fx), rng(seed), fxRng(seed ^ 0x9e37
 
     generateWorld();
     placeCastles();
+    assignTraits();
+    generateTerrain();
 
     // Emperors, Lords and starting garrisons
     for (Region& r : regions) {
         const Empire o = r.owner;
         UnitType type = r.capital ? UnitType::Emperor : UnitType::Lord;
         Unit& l = addUnit(o, type, r.pos, r.id);
+        if (r.trait == Trait::Fortress) { l.maxHp *= FORTRESS_LORD_HP; l.hp = l.maxHp; }
         r.lordId = l.id;
         if (r.capital) {
             sides[idx(o)].emperorId = l.id;
@@ -61,6 +70,7 @@ Game::Game(uint32_t seed, bool fx) : effects(fx), rng(seed), fxRng(seed ^ 0x9e37
         regions[regionOf[c]].held[owner[c]]++;
     }
     for (auto& s : sides) s.milestone = 50;
+    updateTraitCache();
     compact();
 }
 
@@ -84,7 +94,7 @@ void Game::generateWorld() {
         }
     };
 
-    const int cols = 4, rows = 3;
+    const int cols = 4, rows = 4;
     int rid = 0;
     for (int ry = 0; ry < rows; ++ry)
         for (int cx = 0; cx < cols; ++cx) {
@@ -241,6 +251,129 @@ void Game::placeCastles() {
     }
 }
 
+// Every empire gets the same set of specialties (two Gold Mines and one each of the others) on
+// its seven non-capital regions; only their positions differ.
+void Game::assignTraits() {
+    for (int e = 0; e < 2; ++e) {
+        std::vector<int> mine;
+        for (const Region& r : regions)
+            if (r.owner == static_cast<Empire>(e) && !r.capital) mine.push_back(r.id);
+        std::vector<Trait> set = {Trait::GoldMine, Trait::GoldMine, Trait::Barracks, Trait::Fortress, Trait::Shrine, Trait::Forge, Trait::Harbor};
+        std::shuffle(set.begin(), set.end(), rng);
+        for (size_t i = 0; i < mine.size() && i < set.size(); ++i) regions[mine[i]].trait = set[i];
+    }
+}
+
+void Game::updateTraitCache() {
+    for (auto& row : traitCount)
+        for (int& v : row) v = 0;
+    for (const Region& r : regions)
+        if (r.trait != Trait::None && r.fortified()) traitCount[idx(r.owner)][int(r.trait)]++;
+}
+
+float Game::abilityCooldown(Empire e) const {
+    return std::max(SHRINE_MIN_COOLDOWN, ABILITY_COOLDOWN - SHRINE_COOLDOWN * float(traitCount[idx(e)][int(Trait::Shrine)]));
+}
+
+// Geography: mountain ridges with passes and rivers with fords and bridges. None of it blocks
+// movement (there is no pathfinding): it slows units, shields them or exposes them, and units
+// steer locally towards the faster ground, so passes and crossings become the natural routes.
+void Game::generateTerrain() {
+    terrain.fill(uint8_t(Terrain::Plain));
+    terrainDir.fill(0);
+
+    auto nearCastle = [&](int x, int y, float capTiles, float lordTiles) {
+        for (const Region& r : regions) {
+            float dx = (x + 0.5f) - r.pos.x / TILE, dy = (y + 0.5f) - r.pos.y / TILE;
+            float rad = r.capital ? capTiles : lordTiles;
+            if (dx * dx + dy * dy < rad * rad) return true;
+        }
+        return false;
+    };
+    auto stamp = [&](float cx, float cy, float rad, Terrain t, bool keepClear) {
+        const int x0 = std::max(0, int(cx - rad - 1)), x1 = std::min(GRID - 1, int(cx + rad + 1));
+        const int y0 = std::max(0, int(cy - rad - 1)), y1 = std::min(GRID - 1, int(cy + rad + 1));
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+                if (dx * dx + dy * dy > rad * rad) continue;
+                if (keepClear ? nearCastle(x, y, 9.f, 7.f) : nearCastle(x, y, 5.5f, 3.6f)) continue;
+                terrain[cellAt(x, y)] = uint8_t(t);
+            }
+    };
+
+    // ---- mountain ridges, with gaps (passes) every so often ----
+    const int ridges = 8;
+    for (int i = 0; i < ridges; ++i) {
+        float x = 8 + rand01() * (GRID - 16), y = 8 + rand01() * (GRID - 16), h = rand01() * TWO_PI;
+        const int len = 26 + int(rand01() * 26);
+        int sinceGap = 0, gapLeft = 0;
+        for (int st = 0; st < len; ++st) {
+            h += (rand01() - 0.5f) * 0.5f;
+            x += std::cos(h) * 0.9f;
+            y += std::sin(h) * 0.9f;
+            if (x < 3 || y < 3 || x > GRID - 4 || y > GRID - 4) break;
+            ++sinceGap;
+            if (gapLeft > 0) { --gapLeft; continue; }
+            if (sinceGap > 11 + int(rand01() * 6)) { gapLeft = 3 + int(rand01() * 2); sinceGap = 0; continue; }
+            stamp(x, y, std::max(1.1f, 1.5f + 0.8f * std::sin(st * 0.25f + i)), Terrain::Mountain, true);
+        }
+    }
+
+    // ---- rivers crossing the whole map, with a few fords and bridges ----
+    const int rivers = 3;
+    for (int i = 0; i < rivers; ++i) {
+        const bool horizontal = (i % 2 == 0);
+        float x = horizontal ? 0.f : GRID * (0.2f + 0.6f * rand01());
+        float y = horizontal ? GRID * (0.2f + 0.6f * rand01()) : 0.f;
+        const float baseH = (horizontal ? 0.f : PI_F / 2) + (rand01() - 0.5f) * 0.35f;
+        const float phase = rand01() * 6.f, amp = 0.45f + rand01() * 0.35f;
+        std::vector<Vec2> path;
+        for (int st = 0; st < GRID * 3; ++st) {
+            float h = baseH + std::sin(st * 0.06f + phase) * amp + std::sin(st * 0.17f + phase * 2) * 0.18f;
+            x += std::cos(h) * 0.9f;
+            y += std::sin(h) * 0.9f;
+            if (x < -1 || y < -1 || x > GRID + 1 || y > GRID + 1) break;
+            path.push_back({x, y});
+            stamp(x, y, 1.35f + 0.3f * std::sin(st * 0.2f + i), Terrain::River, false);
+        }
+        int at = 12 + int(rand01() * 10);
+        while (at + 2 < int(path.size())) {
+            const bool bridge = rand01() < 0.5f;
+            const Vec2 c = path[at];
+            Vec2 flow = path[at + 2] - path[at - 1];
+            const bool flowHoriz = std::abs(flow.x) > std::abs(flow.y);
+            const int x0 = std::max(0, int(c.x - 2.5f)), x1 = std::min(GRID - 1, int(c.x + 2.5f));
+            const int y0 = std::max(0, int(c.y - 2.5f)), y1 = std::min(GRID - 1, int(c.y + 2.5f));
+            for (int yy = y0; yy <= y1; ++yy)
+                for (int xx = x0; xx <= x1; ++xx) {
+                    float dx = xx + 0.5f - c.x, dy = yy + 0.5f - c.y;
+                    // a short crossing: narrow along the river, long enough to span it
+                    float along = flowHoriz ? dx : dy, across = flowHoriz ? dy : dx;
+                    if (std::abs(along) > 1.6f || std::abs(across) > 2.6f) continue;
+                    int c2 = cellAt(xx, yy);
+                    if (terrain[c2] != uint8_t(Terrain::River)) continue;
+                    terrain[c2] = uint8_t(bridge ? Terrain::Bridge : Terrain::Ford);
+                    terrainDir[c2] = flowHoriz ? 1 : 0;
+                }
+            at += 24 + int(rand01() * 10);
+        }
+    }
+}
+
+Order Game::effectiveOrder(const Unit& u) const { return u.cmd == Cmd::Order ? u.cmdOrder : regions[u.home].order; }
+
+int Game::nearestEnemyRegion(Vec2 p, Empire team) const {
+    int best = -1;
+    float bestD = 1e18f;
+    for (const Region& r : regions) {
+        if (r.owner == team) continue;
+        float d = distSq(p, r.pos);
+        if (d < bestD) { bestD = d; best = r.id; }
+    }
+    return best;
+}
+
 Unit& Game::addUnit(Empire t, UnitType type, Vec2 pos, int home) {
     Unit u;
     u.id = nextId++;
@@ -293,13 +426,15 @@ bool Game::canBuy(Empire e, UnitType t, int region) const {
     const Region& r = regions[region];
     const Side& s = sides[idx(e)];
     return r.owner == e && r.lock <= 0 && trainableAt(t, r.capital) && int(r.queue.size()) < MAX_QUEUE &&
-           s.gold >= statsFor(e, t).cost && s.units + queued(e) < POP_CAP && getUnit(r.lordId);
+           s.gold >= statsFor(e, t).cost && s.units + queued(e) < popCap(e) && getUnit(r.lordId);
 }
 
 bool Game::buy(Empire e, UnitType t, int region) {
     if (!canBuy(e, t, region)) return false;
-    sides[idx(e)].gold -= statsFor(e, t).cost;
-    regions[region].queue.push_back({t, trainTime(t)});
+    const int cost = statsFor(e, t).cost;
+    sides[idx(e)].gold -= cost;
+    const float time = trainTime(t) * (regions[region].trait == Trait::Barracks ? BARRACKS_TIME : 1.f);
+    regions[region].queue.push_back({t, time, cost});
     return true;
 }
 
@@ -334,7 +469,7 @@ bool Game::useAbility(Empire e) {
     Side& s = sides[idx(e)];
     Unit* em = getUnit(s.emperorId);
     if (over || !em || s.abilityCd > 0) return false;
-    s.abilityCd = ABILITY_COOLDOWN;
+    s.abilityCd = abilityCooldown(e);
     const float R = abilityRadius(e);
     if (e == Empire::Fire) {
         HitInfo h{e, 90.f, 0, 4.f, 0};
@@ -363,15 +498,78 @@ bool Game::useAbility(Empire e) {
     return true;
 }
 
+// ============================================================ squad commands ==
+
+namespace {
+std::vector<Unit*> collect(std::vector<Unit>& units, const std::vector<int>& ids, Empire e, const std::vector<int>& index) {
+    std::vector<Unit*> out;
+    for (int id : ids) {
+        if (id < 0 || id >= int(index.size()) || index[id] < 0) continue;
+        Unit& u = units[size_t(index[id])];
+        if (u.alive && u.team == e && !isStatic(u.type)) out.push_back(&u);
+    }
+    return out;
+}
+} // namespace
+
+void Game::commandMove(Empire e, const std::vector<int>& ids, Vec2 p, bool attackMove) {
+    auto us = collect(units, ids, e, index);
+    if (us.empty()) return;
+    // spread the squad around the target (sunflower spiral) so it does not pile up on one spot
+    const float spacing = 16.f;
+    for (size_t k = 0; k < us.size(); ++k) {
+        Unit& u = *us[k];
+        float a = float(k) * 2.39996f, r = spacing * std::sqrt(float(k));
+        Vec2 q = p + polar(a, r);
+        q.x = std::clamp(q.x, 6.f, WORLD - 6.f);
+        q.y = std::clamp(q.y, 6.f, WORLD - 6.f);
+        u.cmd = attackMove ? Cmd::AttackMove : Cmd::Move;
+        u.cmdPos = q;
+        u.target = -1;
+        u.cell = -1;
+        u.steer = 0;
+    }
+}
+
+void Game::commandAttackUnit(Empire e, const std::vector<int>& ids, int target) {
+    const Unit* t = getUnit(target);
+    if (!t || t->team == e) return;
+    for (Unit* u : collect(units, ids, e, index)) { u->cmd = Cmd::Attack; u->cmdTarget = target; u->target = target; u->cell = -1; }
+}
+
+void Game::commandAttackCastle(Empire e, const std::vector<int>& ids, int region) {
+    if (region < 0 || region >= int(regions.size()) || regions[region].owner == e) return;
+    for (Unit* u : collect(units, ids, e, index)) { u->cmd = Cmd::Siege; u->cmdTarget = region; u->target = -1; u->cell = -1; }
+}
+
+void Game::commandStop(Empire e, const std::vector<int>& ids) {
+    for (Unit* u : collect(units, ids, e, index)) { u->cmd = Cmd::Hold; u->cmdPos = u->pos; u->target = -1; u->cell = -1; }
+}
+
+void Game::commandRelease(Empire e, const std::vector<int>& ids) {
+    for (Unit* u : collect(units, ids, e, index)) { u->cmd = Cmd::None; u->cell = -1; u->target = -1; }
+}
+
+void Game::commandOrder(Empire e, const std::vector<int>& ids, Order o) {
+    for (Unit* u : collect(units, ids, e, index)) {
+        u->cmd = Cmd::Order;
+        u->cmdOrder = o;
+        u->cmdTarget = -1;
+        u->cell = -1;
+        u->target = -1;
+    }
+}
+
 // ================================================================== update ==
 
 void Game::update(float dt) {
     if (over) { updateFx(dt); return; }
     time += dt;
 
+    updateTraitCache();
     for (int e = 0; e < 2; ++e) {
         Side& s = sides[e];
-        s.income = s.tiles * INCOME_PER_TILE * s.incomeMult;
+        s.income = (s.tiles * INCOME_PER_TILE + GOLD_MINE_INCOME * float(traitCount[e][int(Trait::GoldMine)])) * s.incomeMult;
         s.gold += s.income * dt;
         s.abilityCd = std::max(0.f, s.abilityCd - dt);
     }
@@ -431,14 +629,31 @@ void Game::updateUnit(Unit& u, float dt) {
     }
     if (u.type == UnitType::Emperor && u.team == Empire::Water)
         u.hp = std::min(u.maxHp, u.hp + 3.f * dt);                 // Water Emperor slowly regenerates
-    if (u.type == UnitType::Lord && regions[u.home].fortified())
-        u.hp = std::min(u.maxHp, u.hp + 2.f * dt);                 // Lords recover while their land is held
+    if (u.type == UnitType::Lord) {
+        const Region& hr = regions[u.home];
+        if (hr.fortified()) u.hp = std::min(u.maxHp, u.hp + (hr.trait == Trait::Fortress ? 3.5f : 2.f) * dt);   // Lords recover while their land is held
+    }
+    const float range = st.range * terrainRange(terrainAt(u.pos));   // units on mountains shoot farther
+
+    // ---- direct commands that end by themselves ----
+    if (u.cmd == Cmd::Attack) {
+        const Unit* t = getUnit(u.cmdTarget);
+        if (!t || t->team == u.team) { u.cmd = Cmd::Hold; u.cmdPos = u.pos; }
+    } else if (u.cmd == Cmd::Siege) {
+        if (u.cmdTarget < 0 || regions[u.cmdTarget].owner == u.team) { u.cmd = Cmd::Hold; u.cmdPos = u.pos; }
+    }
 
     // ---- target selection ----
     u.retarget -= dt;
     Unit* tgt = getUnit(u.target);
     if (tgt && tgt->team == u.team && tgt->hp >= tgt->maxHp) tgt = nullptr;  // ally already healed
-    if (!tgt || u.retarget <= 0) {
+    if (u.cmd == Cmd::Move) {                                                // walking: ignore enemies
+        tgt = nullptr;
+        u.target = -1;
+    } else if (u.cmd == Cmd::Attack) {                                       // chasing one unit
+        tgt = getUnit(u.cmdTarget);
+        u.target = tgt ? tgt->id : -1;
+    } else if (!tgt || u.retarget <= 0) {
         acquireTarget(u);
         tgt = getUnit(u.target);
         u.retarget = 0.2f + 0.15f * rand01();
@@ -448,7 +663,7 @@ void Game::updateUnit(Unit& u, float dt) {
     if (isStatic(u.type)) {
         if (tgt && tgt->team != u.team) {
             Vec2 to = tgt->pos - u.pos;
-            if (to.length() - tgt->radius() <= st.range) {
+            if (to.length() - tgt->radius() <= range) {
                 u.face = to.normalized();
                 if (u.cooldown <= 0) doAttack(u, *tgt);
             }
@@ -463,12 +678,12 @@ void Game::updateUnit(Unit& u, float dt) {
     if (tgt) {
         Vec2 to = tgt->pos - u.pos;
         float gap = to.length() - tgt->radius();
-        if (gap <= st.range) {
+        if (gap <= range) {
             u.face = to.normalized();
             if (u.cooldown <= 0) doAttack(u, *tgt);
         } else {
             goal = tgt->pos;
-            stop = st.range * 0.85f + tgt->radius();
+            stop = range * 0.85f + tgt->radius();
             move = true;
         }
     } else {
@@ -484,7 +699,20 @@ void Game::acquireTarget(Unit& u) {
     const bool stat = isStatic(u.type);
     const float aggro = stat ? st.range : std::max(110.f, st.range + 30.f);
     const Region& home = regions[u.home];
-    const Order order = home.order;
+
+    // how this unit is allowed to roam: a leash around a point, and whether it hunts castles first
+    Vec2 leashC;
+    float leashR = 0;
+    bool preferStatic = false;
+    if (!stat) {
+        if (u.cmd == Cmd::Hold) { leashC = u.cmdPos; leashR = 170.f; }
+        else if (u.cmd == Cmd::Siege) preferStatic = true;
+        else if (u.cmd == Cmd::None || u.cmd == Cmd::Order) {
+            const Order o = effectiveOrder(u);
+            if (o == Order::Defend) { leashC = home.pos; leashR = 240.f; }
+            if (o == Order::Assault) preferStatic = true;
+        }
+    }
 
     u.target = -1;
 
@@ -501,14 +729,16 @@ void Game::acquireTarget(Unit& u) {
         if (u.target >= 0) return;
     }
 
+    const int siegeLord = (u.cmd == Cmd::Siege && u.cmdTarget >= 0) ? regions[u.cmdTarget].lordId : -1;
     float bestScore = 1e9f;
     for (auto& e : units) {
         if (!e.alive || e.team == u.team) continue;
         float d = dist(e.pos, u.pos) - e.radius();
         if (d > aggro) continue;
-        if (!stat && order == Order::Defend && dist(e.pos, home.pos) > 240.f) continue;
+        if (leashR > 0 && dist(e.pos, leashC) > leashR) continue;
         float score = d;
-        if (order == Order::Assault && isStatic(e.type)) score -= 60.f;
+        if (preferStatic && isStatic(e.type)) score -= 60.f;
+        if (e.id == siegeLord) score -= 120.f;
         if (score < bestScore) { bestScore = score; u.target = e.id; }
     }
 }
@@ -532,7 +762,29 @@ int Game::resolveAssault(Region& h, Empire team) {
 void Game::orderMovement(Unit& u, Vec2& goal, float& stop, bool& move) {
     Region& h = regions[u.home];
     const UnitStats& st = u.stats();
-    switch (h.order) {
+
+    // direct commands first
+    switch (u.cmd) {
+    case Cmd::Move:
+    case Cmd::AttackMove:
+        if (distSq(u.pos, u.cmdPos) <= 64.f) { u.cmd = Cmd::Hold; return; }      // arrived
+        goal = u.cmdPos; stop = 5.f; move = true;
+        return;
+    case Cmd::Hold:
+        if (distSq(u.pos, u.cmdPos) > 100.f) { goal = u.cmdPos; stop = 4.f; move = true; }
+        return;
+    case Cmd::Siege:
+        goal = regions[u.cmdTarget].pos;
+        stop = st.range * 0.8f + 14.f;
+        move = true;
+        return;
+    default:
+        break;
+    }
+
+    // otherwise: the unit's own Q/W/E order, or its castle's order
+    const Order ord = u.cmd == Cmd::Order ? u.cmdOrder : h.order;
+    switch (ord) {
     case Order::Capture:
         if (u.cell < 0 || owner[u.cell] == idx(u.team)) {
             u.cell = pickCaptureCell(u);
@@ -541,7 +793,13 @@ void Game::orderMovement(Unit& u, Vec2& goal, float& stop, bool& move) {
         if (u.cell >= 0) { goal = cellCenter(u.cell); stop = 1.5f; move = true; }
         break;
     case Order::Assault: {
-        int t = resolveAssault(h, u.team);
+        int t;
+        if (u.cmd == Cmd::Order) {
+            if (u.cmdTarget < 0 || regions[u.cmdTarget].owner == u.team) u.cmdTarget = nearestEnemyRegion(u.pos, u.team);
+            t = u.cmdTarget;
+        } else {
+            t = resolveAssault(h, u.team);
+        }
         if (t >= 0) {
             goal = regions[t].pos;
             stop = st.range * 0.8f + 14.f;
@@ -580,20 +838,47 @@ int Game::pickCaptureCell(const Unit& u) {
     return best;
 }
 
+// Local steering, not pathfinding: look a little way ahead in a few directions and lean towards
+// the one that is both faster ground and closer to the goal. Terrain never blocks, so a unit
+// can always still walk straight through if nothing better is nearby.
+Vec2 Game::steerDir(Unit& u, Vec2 dir) {
+    static const float angs[5] = {0.f, 0.55f, -0.55f, 1.05f, -1.05f};
+    const Vec2 p = u.pos;
+    auto speedAt = [&](Vec2 q) {
+        q.x = std::clamp(q.x, 0.f, WORLD - 1.f);
+        q.y = std::clamp(q.y, 0.f, WORLD - 1.f);
+        return terrainSpeed(terrainAt(q));
+    };
+    // quick exit on open ground
+    if (speedAt(p) >= 0.999f && speedAt(p + dir * 26.f) >= 0.999f && speedAt(p + dir * 52.f) >= 0.999f && std::abs(u.steer) < 0.01f) return dir;
+    float best = -1.f, bestA = 0.f;
+    for (float a : angs) {
+        Vec2 d = rotv(dir, a);
+        float score = (0.55f * speedAt(p + d * 26.f) + 0.45f * speedAt(p + d * 52.f)) * std::cos(a);
+        if (std::abs(a - u.steer) < 0.01f) score *= 1.12f;       // hysteresis: avoid dithering
+        if (score > best) { best = score; bestA = a; }
+    }
+    u.steer = bestA;
+    return rotv(dir, bestA);
+}
+
 void Game::moveToward(Unit& u, Vec2 goal, float stop, float dt) {
     Vec2 d = goal - u.pos;
     float L = d.length();
     if (L <= stop + 0.01f) return;
     Vec2 dir = d / L;
+    if (L > 40.f) dir = steerDir(u, dir);
+    else u.steer = 0;
     u.face = dir;
     u.moving = true;
-    float sp = u.stats().speed * (u.slow > 0 ? SLOW_FACTOR : 1.f) * dt;
+    float sp = u.stats().speed * UNIT_SPEED_MULT * (u.slow > 0 ? SLOW_FACTOR : 1.f) * terrainSpeed(terrainAt(u.pos)) * dt;
     u.pos += dir * std::min(sp, L - stop);
 }
 
 HitInfo Game::makeHit(const Unit& u) const {
     const UnitStats& st = u.stats();
-    return HitInfo{u.team, st.damage, st.splash, st.burn, st.slow};
+    const float boost = 1.f + forgeBonus(u.team);
+    return HitInfo{u.team, st.damage * boost, st.splash, st.burn, st.slow};
 }
 
 void Game::doAttack(Unit& u, Unit& tgt) {
@@ -662,12 +947,14 @@ void Game::damage(Unit& t, float dmg, Empire attacker, bool direct) {
     if (!t.alive) return;
 
     // defenders fighting beside their own castle take less damage (while they hold most of the region)
-    if (direct)
+    if (direct) {
         for (const Region& r : regions)
             if (r.owner == t.team && r.fortified() && distSq(t.pos, r.pos) <= r.radius * r.radius * 2.9f) {
-                dmg *= r.capital ? 0.65f : 0.75f;
+                dmg *= r.capital ? 0.65f : (r.trait == Trait::Fortress ? FORTRESS_DEFENSE : 0.75f);
                 break;
             }
+        dmg *= terrainDefense(terrainAt(t.pos));            // mountains protect, rivers expose
+    }
 
     t.hp -= dmg;
     if (direct) {
@@ -826,7 +1113,7 @@ void Game::flipRegion(int rid, Empire newOwner) {
     Region& r = regions[rid];
     const Empire old = r.owner;
 
-    for (const QueueItem& q : r.queue) sides[idx(old)].gold += statsFor(old, q.type).cost;   // refund
+    for (const QueueItem& q : r.queue) sides[idx(old)].gold += float(q.paid);   // refund
     r.queue.clear();
     r.owner = newOwner;
 
@@ -850,6 +1137,7 @@ void Game::flipRegion(int rid, Empire newOwner) {
 
     // the conqueror installs a (weakened) governor
     Unit& l = addUnit(newOwner, UnitType::Lord, r.pos, rid);
+    if (r.trait == Trait::Fortress) l.maxHp *= FORTRESS_LORD_HP;
     l.hp = l.maxHp * 0.6f;
     r.lordId = l.id;
     r.lock = CONQUEST_LOCK;
@@ -857,6 +1145,7 @@ void Game::flipRegion(int rid, Empire newOwner) {
     r.rally = r.pos;
     r.assaultTarget = -1;
     r.lastAlert = time;
+    updateTraitCache();
 
     addRing(r.pos, 160.f, 0.9f, teamColor(newOwner));
     burst(r.pos, 40, teamColor(newOwner), 140, 0.9f, 3.5f);

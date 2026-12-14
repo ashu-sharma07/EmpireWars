@@ -38,7 +38,7 @@ void Renderer::drawUnit(const Unit& u, double t) {
         }
     }
 
-    if (u.id >= 0 && (u.hp < u.maxHp * 0.999f || bigStatic)) {
+    if (u.id >= 0 && (u.hp < u.maxHp * 0.999f || bigStatic || isSelected(u.id))) {
         const bool emp = u.type == UnitType::Emperor;
         float w = emp ? 54.f : (bigStatic ? 40.f : 18.f), h = emp ? 6.f : (bigStatic ? 5.f : 3.f);
         float yoff = emp ? r + 27 : (bigStatic ? r + 21 : (u.type == UnitType::Mage ? r + 17 : r + 9));

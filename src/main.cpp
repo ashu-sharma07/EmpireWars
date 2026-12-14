@@ -7,7 +7,9 @@
 
 #include <SDL.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +21,16 @@ using namespace ew;
 namespace {
 
 constexpr float STEP = 1.f / 60.f;
+
+std::string fmt(const char* f, ...) __attribute__((format(printf, 1, 2)));
+std::string fmt(const char* f, ...) {
+    char buf[160];
+    va_list ap;
+    va_start(ap, f);
+    vsnprintf(buf, sizeof buf, f, ap);
+    va_end(ap);
+    return buf;
+}
 
 struct Options {
     bool simulate = false;
@@ -35,6 +47,7 @@ struct Options {
     float shotZoom = 1.f;          // relative to the default zoom; <= 0 fits the whole world
     int   shotFocus = -1;          // region id to centre on (default: the player's capital)
     bool  cast = false;            // screenshot: both Emperors use their power just before the shot
+    bool  demoSquad = false;       // screenshot: select the army near the focus and give it orders
     const char* overlay = nullptr; // screenshot: "pause" or "settings"
     int   width = 1280, height = 800;
     uint32_t seed = 0;
@@ -64,6 +77,7 @@ void usage() {
         "  --zoom Z                screenshot zoom relative to default (0 = whole world)\n"
         "  --focus REGION          screenshot: centre on this region id (0-11)\n"
         "  --cast                  screenshot: both Emperors cast their power just before the shot\n"
+        "  --demo-squad            screenshot: select the army near the focus and give it a move order\n"
         "  --overlay pause|settings   screenshot with that menu open\n"
         "  --menu-shot FILE.bmp    save a screenshot of the menu, exit\n"
         "  -h, --help\n"
@@ -82,6 +96,7 @@ bool parseArgs(int argc, char** argv, Options& o) {
         else if (a == "--no-audio") o.noAudio = true;
         else if (a == "--selftest") o.selftest = true;
         else if (a == "--cast") o.cast = true;
+        else if (a == "--demo-squad") o.demoSquad = true;
         else if (a == "--overlay") o.overlay = next();
         else if (a == "--export-audio") o.exportAudio = next();
         else if (a == "--screenshot") { o.screenshot = next(); o.autoplay = true; }
@@ -215,6 +230,11 @@ struct App {
     bool  fpsReport = std::getenv("EW_FPS") != nullptr;   // set EW_FPS=1 to print the frame rate
     int   fpsFrames = 0;
     double fpsTime = 0;
+    double worstFrame = 0, worstAt = 0;
+    bool   softPace = false;                // set when vsync present() blocked for too long: pace frames ourselves
+    int    slowPresents = 0;
+    double tSim = 0, tDraw = 0, tPresent = 0, worstSim = 0, worstDraw = 0, worstPresent = 0;
+    static double nowMs() { return double(SDL_GetPerformanceCounter()) * 1000.0 / double(SDL_GetPerformanceFrequency()); }
     double clockT = 0;
     Overlay settingsReturn = Overlay::None;               // where "back" from the settings screen goes
     int   sliderDrag = -1;
@@ -222,8 +242,14 @@ struct App {
     bool  persist = true;                                 // false in test / screenshot modes: never touch the user's settings file
 
     // mouse state
-    bool  dragging = false, dragPan = false, miniDrag = false;
+    bool  dragging = false, dragPan = false, miniDrag = false;     // middle-button camera drag, minimap drag
+    bool  selecting = false;                                       // left button held on the map: click or box select
     int   downX = 0, downY = 0;
+
+    // squad control
+    std::vector<int> groups[10];
+    int    lastGroupKey = -1;
+    double lastGroupTime = -10;
 
     // game over / audio state
     bool  endHandled = false;
@@ -281,6 +307,8 @@ struct App {
         hud.autoplay = opt.autoplay;
         if (const char* sp = std::getenv("EW_SPEED")) hud.speed = std::clamp(std::atoi(sp), 1, 4);   // developer option: start fast
         hud.selected = game->sides[idx(player)].capital;
+        for (auto& gr : groups) gr.clear();
+        selecting = false;
         accumulator = 0;
         endHandled = false;
         battleRate = battleBoost = 0;
@@ -326,7 +354,9 @@ struct App {
         const Empire me = hud.player;
         const int sel = hud.selected;
         auto order = [&](Order o) {
-            if (shiftHeld()) game->setOrderAll(me, o); else game->setOrder(me, sel, o);
+            if (!hud.squad.empty()) game->commandOrder(me, hud.squad, o);      // units selected: the order is for them
+            else if (shiftHeld()) game->setOrderAll(me, o);
+            else game->setOrder(me, sel, o);
             sfx(Sfx::UiOrder);
         };
         switch (b) {
@@ -346,8 +376,127 @@ struct App {
         return true;
     }
 
-    // right-click: attack an enemy castle, otherwise set a rally point
+    // ---------------------------------------------------------------- squad control
+    void setSquad(std::vector<int> ids, int fromGroup = -1) {
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        hud.squad = std::move(ids);
+        hud.activeGroup = fromGroup;
+    }
+
+    bool mine(const Unit& u) const { return u.alive && u.team == hud.player && !isStatic(u.type); }
+
+    // drop dead units from the selection and the groups; keep the HUD's group counts current
+    void pruneSquad() {
+        auto dead = [&](int id) { const Unit* u = game->getUnit(id); return !u || u->team != hud.player; };
+        hud.squad.erase(std::remove_if(hud.squad.begin(), hud.squad.end(), dead), hud.squad.end());
+        for (int k = 0; k < 10; ++k) {
+            groups[k].erase(std::remove_if(groups[k].begin(), groups[k].end(), dead), groups[k].end());
+            hud.groupCount[k] = int(groups[k].size());
+        }
+        if (hud.squad.empty()) hud.attackMoveArmed = false;
+    }
+
+    int ownUnitAt(Vec2 w) const {
+        int best = -1;
+        float bestD = 1e9f;
+        for (const Unit& u : game->units) {
+            if (!mine(u)) continue;
+            float d = dist(u.pos, w);
+            if (d < u.radius() + 6.f && d < bestD) { bestD = d; best = u.id; }
+        }
+        return best;
+    }
+
+    int enemyUnitAt(Vec2 w) const {
+        int best = -1;
+        float bestD = 1e9f;
+        for (const Unit& u : game->units) {
+            if (!u.alive || u.team == hud.player) continue;
+            float d = dist(u.pos, w);
+            if (d < u.radius() + 8.f && d < bestD) { bestD = d; best = u.id; }
+        }
+        return best;
+    }
+
+    void selectInBox(int x0, int y0, int x1, int y1, bool add) {
+        Vec2 a = gfx->screenToWorld(std::min(x0, x1), std::min(y0, y1)), b = gfx->screenToWorld(std::max(x0, x1), std::max(y0, y1));
+        std::vector<int> ids = add ? hud.squad : std::vector<int>();
+        for (const Unit& u : game->units)
+            if (mine(u) && u.pos.x >= a.x - u.radius() && u.pos.x <= b.x + u.radius() && u.pos.y >= a.y - u.radius() && u.pos.y <= b.y + u.radius()) ids.push_back(u.id);
+        setSquad(ids);
+        if (!hud.squad.empty()) sfx(Sfx::UiSelect);
+    }
+
+    void selectSameType(int id) {      // double-click: every unit of that type that is on screen
+        const Unit* u0 = game->getUnit(id);
+        if (!u0) return;
+        std::vector<int> ids;
+        Vec2 a = gfx->screenToWorld(0, 0), b = gfx->screenToWorld(gfx->windowW(), gfx->windowH());
+        for (const Unit& u : game->units)
+            if (mine(u) && u.type == u0->type && u.pos.x >= a.x && u.pos.x <= b.x && u.pos.y >= a.y && u.pos.y <= b.y) ids.push_back(u.id);
+        setSquad(ids);
+    }
+
+    void selectAllArmy() {
+        std::vector<int> ids;
+        for (const Unit& u : game->units) if (mine(u)) ids.push_back(u.id);
+        setSquad(ids);
+        sfx(Sfx::UiSelect);
+    }
+
+    void groupKey(int n, Uint16 mod) {
+        if (hud.autoplay || n < 0 || n > 9) return;
+        if (mod & KMOD_CTRL) {                       // assign
+            if (hud.squad.empty()) { sfx(Sfx::UiError); return; }
+            groups[n] = hud.squad;
+            hud.activeGroup = n;
+            gfx->notify(fmt("GROUP %d: %d UNITS", n, int(groups[n].size())), hud.player);
+            sfx(Sfx::UiBuy, 0.7f);
+        } else if (mod & KMOD_SHIFT) {               // add the selection to the group
+            if (hud.squad.empty()) { sfx(Sfx::UiError); return; }
+            groups[n].insert(groups[n].end(), hud.squad.begin(), hud.squad.end());
+            std::sort(groups[n].begin(), groups[n].end());
+            groups[n].erase(std::unique(groups[n].begin(), groups[n].end()), groups[n].end());
+            gfx->notify(fmt("GROUP %d: %d UNITS", n, int(groups[n].size())), hud.player);
+            sfx(Sfx::UiBuy, 0.7f);
+        } else {                                     // recall; pressing it twice quickly jumps the camera there
+            pruneSquad();
+            if (groups[n].empty()) { sfx(Sfx::UiError, 0.6f); return; }
+            setSquad(groups[n], n);
+            sfx(Sfx::UiSelect);
+            if (lastGroupKey == n && clockT - lastGroupTime < 0.45) {
+                Vec2 c;
+                int cnt = 0;
+                for (int id : groups[n]) if (const Unit* u = game->getUnit(id)) { c += u->pos; ++cnt; }
+                if (cnt) gfx->centerOn(c / float(cnt));
+            }
+            lastGroupKey = n;
+            lastGroupTime = clockT;
+        }
+    }
+
+    // right-click with units selected: attack what is under the cursor, otherwise walk there
+    void squadCommandAt(Vec2 world, bool attackMove) {
+        const Empire me = hud.player;
+        int enemy = enemyUnitAt(world);
+        int castle = game->castleAt(world, 12.f);
+        if (enemy >= 0) {
+            game->commandAttackUnit(me, hud.squad, enemy);
+            if (const Unit* u = game->getUnit(enemy)) gfx->markCommand(u->pos, 2, clockT);
+        } else if (castle >= 0 && game->regions[castle].owner != me) {
+            game->commandAttackCastle(me, hud.squad, castle);
+            gfx->markCommand(game->regions[castle].pos, 2, clockT);
+        } else {
+            game->commandMove(me, hud.squad, world, attackMove);
+            gfx->markCommand(world, attackMove ? 1 : 0, clockT);
+        }
+        sfx(Sfx::UiOrder);
+    }
+
+    // right-click with no units selected: attack an enemy castle, otherwise set a rally point
     void commandAt(Vec2 world) {
+        if (!hud.squad.empty()) { squadCommandAt(world, shiftHeld()); return; }
         const Empire me = hud.player;
         int target = game->castleAt(world, 12.f);
         auto each = [&](auto fn) {
@@ -480,20 +629,37 @@ struct App {
             return;
         }
         switch (key) {
-        case SDLK_ESCAPE: hud.overlay = Overlay::Pause; hud.pauseHover = PauseBtn::None; sfx(Sfx::UiPause); break;
+        case SDLK_ESCAPE:
+            if (hud.attackMoveArmed) { hud.attackMoveArmed = false; break; }
+            hud.overlay = Overlay::Pause; hud.pauseHover = PauseBtn::None; sfx(Sfx::UiPause); break;
         case SDLK_p: hud.paused = !hud.paused; sfx(Sfx::UiPause); break;
         case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS: hud.speed = std::min(4, hud.speed * 2); sfx(Sfx::UiSelect); break;
         case SDLK_MINUS: case SDLK_KP_MINUS: hud.speed = std::max(1, hud.speed / 2); sfx(Sfx::UiSelect); break;
-        case SDLK_1: case SDLK_KP_1: doButton(Btn::Buy0); break;
-        case SDLK_2: case SDLK_KP_2: doButton(Btn::Buy1); break;
-        case SDLK_3: case SDLK_KP_3: doButton(Btn::Buy2); break;
-        case SDLK_4: case SDLK_KP_4: doButton(Btn::Buy3); break;
+        case SDLK_z: doButton(Btn::Buy0); break;
+        case SDLK_x: doButton(Btn::Buy1); break;
+        case SDLK_c: doButton(Btn::Buy2); break;
+        case SDLK_v: doButton(Btn::Buy3); break;
+        case SDLK_0: case SDLK_1: case SDLK_2: case SDLK_3: case SDLK_4:
+        case SDLK_5: case SDLK_6: case SDLK_7: case SDLK_8: case SDLK_9:
+            groupKey(key - SDLK_0, k.keysym.mod); break;
+        case SDLK_KP_0: case SDLK_KP_1: case SDLK_KP_2: case SDLK_KP_3: case SDLK_KP_4:
+        case SDLK_KP_5: case SDLK_KP_6: case SDLK_KP_7: case SDLK_KP_8: case SDLK_KP_9:
+            groupKey(key == SDLK_KP_0 ? 0 : int(key - SDLK_KP_1) + 1, k.keysym.mod); break;
+        case SDLK_a:
+            if (k.keysym.mod & KMOD_CTRL) selectAllArmy();
+            else if (!hud.squad.empty()) { hud.attackMoveArmed = !hud.attackMoveArmed; sfx(Sfx::UiSelect, 0.6f); }
+            break;
+        case SDLK_s:
+            if (!hud.squad.empty()) { game->commandStop(hud.player, hud.squad); sfx(Sfx::UiOrder); }
+            break;
+        case SDLK_r:
+            if (!hud.squad.empty()) { game->commandRelease(hud.player, hud.squad); sfx(Sfx::UiOrder); gfx->notify("SQUAD RELEASED TO CASTLE ORDERS", hud.player); }
+            break;
         case SDLK_q: doButton(Btn::OrderCapture); break;
         case SDLK_w: doButton(Btn::OrderAssault); break;
         case SDLK_e: doButton(Btn::OrderDefend); break;
         case SDLK_SPACE: doButton(Btn::Ability); break;
         case SDLK_TAB: cycleCastle((k.keysym.mod & KMOD_SHIFT) ? -1 : +1); break;
-        case SDLK_c: gfx->centerOn(game->regions[hud.selected].pos); break;
         case SDLK_HOME: selectCastle(game->sides[idx(hud.player)].capital, true); break;
         case SDLK_PAGEUP: gfx->zoomAt(gfx->windowW() / 3, gfx->windowH() / 2, 1.25f); break;
         case SDLK_PAGEDOWN: gfx->zoomAt(gfx->windowW() / 3, gfx->windowH() / 2, 0.8f); break;
@@ -518,8 +684,9 @@ struct App {
         if (miniDrag) {
             Vec2 w;
             if (gfx->minimapToWorld(x, y, w)) gfx->centerOn(w);
-        } else if (dragging && !dragPan && (std::abs(x - downX) + std::abs(y - downY) > 6)) {
-            dragPan = true;
+        } else if (selecting) {
+            if (!hud.boxActive && std::abs(x - downX) + std::abs(y - downY) > 6) hud.boxActive = true;
+            hud.boxX0 = downX; hud.boxY0 = downY; hud.boxX1 = x; hud.boxY1 = y;
         }
     }
 
@@ -581,7 +748,17 @@ struct App {
             if (gfx->logAt(x, y, *game, w)) { gfx->centerOn(w); sfx(Sfx::UiSelect); return; }
             Btn btn = gfx->buttonAt(x, y);
             if (btn != Btn::None) { doButton(btn); return; }
-            if (gfx->inMap(x, y)) { dragging = true; dragPan = false; downX = x; downY = y; }
+            if (gfx->inMap(x, y) && !hud.autoplay) {
+                if (hud.attackMoveArmed && !hud.squad.empty()) {          // A + click: walk there fighting on the way
+                    Vec2 world = gfx->screenToWorld(x, y);
+                    game->commandMove(hud.player, hud.squad, world, true);
+                    gfx->markCommand(world, 1, clockT);
+                    hud.attackMoveArmed = false;
+                    sfx(Sfx::UiOrder);
+                    return;
+                }
+                selecting = true; hud.boxActive = false; downX = x; downY = y;
+            }
         } else if (b.button == SDL_BUTTON_MIDDLE) {
             if (gfx->inMap(x, y)) { dragging = true; dragPan = true; downX = x; downY = y; }
         } else if (b.button == SDL_BUTTON_RIGHT && !hud.autoplay) {
@@ -600,13 +777,37 @@ struct App {
         }
         if (screen != Screen::Playing) return;
         if (b.button == SDL_BUTTON_LEFT) {
-            if (dragging && !dragPan && gfx->inMap(x, y) && !hud.autoplay) {      // a click, not a drag: select a castle
-                int r = game->castleAt(gfx->screenToWorld(x, y), 8.f);
-                if (r >= 0 && game->regions[r].owner == hud.player) { selectCastle(r, false); sfx(Sfx::UiSelect); }
+            if (selecting && !hud.autoplay) {
+                const bool add = shiftHeld();
+                if (hud.boxActive) {
+                    selectInBox(downX, downY, x, y, add);
+                } else {                                                  // a plain click
+                    Vec2 w = gfx->screenToWorld(x, y);
+                    int uid = ownUnitAt(w);
+                    int r = game->castleAt(w, 8.f);
+                    if (uid >= 0) {
+                        if (b.clicks >= 2) selectSameType(uid);
+                        else if (add) {
+                            std::vector<int> ids = hud.squad;
+                            auto it = std::find(ids.begin(), ids.end(), uid);
+                            if (it != ids.end()) ids.erase(it); else ids.push_back(uid);
+                            setSquad(ids);
+                        } else setSquad({uid});
+                        sfx(Sfx::UiSelect);
+                    } else if (r >= 0 && game->regions[r].owner == hud.player) {
+                        selectCastle(r, false);
+                        setSquad({});
+                        sfx(Sfx::UiSelect);
+                    } else if (!add) {
+                        setSquad({});
+                    }
+                }
             }
+            selecting = false;
+            hud.boxActive = false;
             miniDrag = false;
         }
-        if (b.button == SDL_BUTTON_LEFT || b.button == SDL_BUTTON_MIDDLE) { dragging = false; dragPan = false; }
+        if (b.button == SDL_BUTTON_MIDDLE) { dragging = false; dragPan = false; }
     }
 
     // continuous camera input: arrow keys and (in fullscreen) edge scrolling
@@ -717,7 +918,8 @@ struct App {
         Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN;
         win = SDL_CreateWindow("Empire Wars", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, opt.width, opt.height, flags);
         if (!win) { std::fprintf(stderr, "Window failed: %s\n", SDL_GetError()); return false; }
-        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        const bool vsync = !std::getenv("EW_NOVSYNC");      // developer option: measure without vsync
+        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | (vsync ? SDL_RENDERER_PRESENTVSYNC : 0));
         if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
         if (!ren) { std::fprintf(stderr, "Renderer failed: %s\n", SDL_GetError()); return false; }
         gfx = std::make_unique<Renderer>(ren, settings);
@@ -782,6 +984,18 @@ struct App {
         if (opt.overlay && std::string(opt.overlay) == "pause") hud.overlay = Overlay::Pause;
         if (opt.overlay && std::string(opt.overlay) == "settings") hud.overlay = Overlay::Settings;
 
+        if (opt.demoSquad) {
+            std::vector<int> ids;
+            for (const Unit& u : game->units)
+                if (u.alive && u.team == hud.player && !isStatic(u.type) && dist(u.pos, focus) < 520.f) ids.push_back(u.id);
+            setSquad(ids, 1);
+            groups[1] = hud.squad;
+            if (!ids.empty()) {
+                game->commandMove(hud.player, hud.squad, focus + Vec2{150.f, 40.f}, false);
+                gfx->markCommand(focus + Vec2{150.f, 40.f}, 0, t);
+            }
+            pruneSquad();
+        }
         render(t);
         if (game->over) gfx->drawEndScreen(*game, hud, t);
         gfx->present();
@@ -820,6 +1034,22 @@ struct App {
         onMouseUp(e);
         SDL_SetModState(KMOD_NONE);
     }
+    void mouseDown(int button, Vec2 px, Uint16 mod = 0, int clicks = 1) {
+        SDL_MouseButtonEvent e{};
+        e.type = SDL_MOUSEBUTTONDOWN; e.button = static_cast<Uint8>(button); e.clicks = static_cast<Uint8>(clicks);
+        e.x = int(px.x); e.y = int(px.y);
+        SDL_SetModState(SDL_Keymod(mod));
+        onMouseDown(e);
+        SDL_SetModState(KMOD_NONE);
+    }
+    void mouseUp(int button, Vec2 px, Uint16 mod = 0, int clicks = 1) {
+        SDL_MouseButtonEvent e{};
+        e.type = SDL_MOUSEBUTTONUP; e.button = static_cast<Uint8>(button); e.clicks = static_cast<Uint8>(clicks);
+        e.x = int(px.x); e.y = int(px.y);
+        SDL_SetModState(SDL_Keymod(mod));
+        onMouseUp(e);
+        SDL_SetModState(KMOD_NONE);
+    }
     void move(Vec2 px) {
         SDL_MouseMotionEvent m{};
         m.x = int(px.x);
@@ -853,11 +1083,11 @@ struct App {
         check(hud.selected == cap, "capital is selected when the game starts");
 
         float gold0 = g.sides[0].gold;
-        key(SDLK_1);
-        check(g.regions[cap].queue.size() == 1 && g.sides[0].gold == gold0 - 50, "key 1 queues a Flame Blade (50g) at the capital");
+        key(SDLK_z);
+        check(g.regions[cap].queue.size() == 1 && g.sides[0].gold == gold0 - 50, "key Z queues a Flame Blade (50g) at the capital");
         g.sides[0].gold = 3000;
-        key(SDLK_4);
-        check(g.regions[cap].queue.size() == 2, "key 4 queues a Magma Titan at the capital");
+        key(SDLK_v);
+        check(g.regions[cap].queue.size() == 2, "key V queues a Magma Titan at the capital");
         click(SDL_BUTTON_LEFT, gfx->worldToScreen(g.regions[cap].pos));
         check(hud.selected == cap, "left-click on own castle keeps it selected");
 
@@ -865,10 +1095,10 @@ struct App {
         const int lordCastle = hud.selected;
         check(lordCastle != cap && g.regions[lordCastle].owner == Empire::Fire, "Tab selects another Fire castle");
         size_t q0 = g.regions[lordCastle].queue.size();
-        key(SDLK_4);
+        key(SDLK_v);
         check(g.regions[lordCastle].queue.size() == q0, "a Lord castle cannot train Titans");
-        key(SDLK_1);
-        check(g.regions[lordCastle].queue.size() == q0 + 1, "a Lord castle can train soldiers (key 1)");
+        key(SDLK_z);
+        check(g.regions[lordCastle].queue.size() == q0 + 1, "a Lord castle can train soldiers (key Z)");
 
         key(SDLK_w);
         check(g.regions[lordCastle].order == Order::Assault && g.regions[cap].order != Order::Assault, "W sets Assault for the selected castle only");
@@ -916,6 +1146,77 @@ struct App {
         run(14.f);
         check(g.sides[0].units >= before + int(queuedNow), "queued units are trained and appear after the training time");
         check(g.regions[cap].queue.empty() && g.regions[lordCastle].queue.empty(), "training queues drain");
+
+        // ---------------- squad control
+        {
+            hud.selected = cap;
+            const Vec2 base = g.regions[cap].pos + Vec2{-160.f, 190.f};
+            int placed = 0;
+            for (auto& u : g.units)
+                if (u.alive && u.team == Empire::Fire && !isStatic(u.type) && placed < 6) { u.pos = base + Vec2{float(placed % 3) * 22.f, float(placed / 3) * 22.f}; u.cmd = Cmd::None; ++placed; }
+            check(placed == 6, "six Fire units placed for the squad tests");
+            gfx->centerOn(base + Vec2{40.f, 10.f});
+            hud.squad.clear();
+
+            const Vec2 pa = gfx->worldToScreen(base + Vec2{-30.f, -30.f}), pb = gfx->worldToScreen(base + Vec2{100.f, 60.f});
+            mouseDown(SDL_BUTTON_LEFT, pa);
+            move({(pa.x + pb.x) / 2, (pa.y + pb.y) / 2});
+            check(hud.boxActive, "dragging with the left button starts a selection box");
+            move(pb);
+            mouseUp(SDL_BUTTON_LEFT, pb);
+            check(!hud.boxActive && hud.squad.size() >= 6, "releasing the button selects every unit inside the box");
+
+            key(SDLK_1, KMOD_LCTRL);
+            check(groups[1].size() >= 6 && hud.activeGroup == 1, "Ctrl+1 saves the selection as control group 1");
+            click(SDL_BUTTON_LEFT, gfx->worldToScreen(base + Vec2{-120.f, 150.f}));
+            check(hud.squad.empty(), "clicking empty ground clears the selection");
+            key(SDLK_1);
+            check(hud.squad.size() >= 6 && hud.activeGroup == 1, "pressing 1 recalls control group 1");
+            key(SDLK_1);
+            check(dist(gfx->cam.center, base) < 200.f, "pressing 1 twice centres the camera on the group");
+
+            const Vec2 dest = base + Vec2{200.f, 40.f};
+            click(SDL_BUTTON_RIGHT, gfx->worldToScreen(dest));
+            int moving = 0; for (int id : hud.squad) if (g.getUnit(id) && g.getUnit(id)->cmd == Cmd::Move) ++moving;
+            check(moving >= 6, "right-click gives the squad a Move order");
+            const Order capOrder = g.regions[cap].order;
+
+            key(SDLK_s);
+            int holding = 0; for (int id : hud.squad) if (g.getUnit(id) && g.getUnit(id)->cmd == Cmd::Hold) ++holding;
+            check(holding >= 6, "S stops the squad and holds position");
+
+            key(SDLK_a);
+            check(hud.attackMoveArmed, "A arms attack-move");
+            click(SDL_BUTTON_LEFT, gfx->worldToScreen(dest));
+            int am = 0; for (int id : hud.squad) if (g.getUnit(id) && g.getUnit(id)->cmd == Cmd::AttackMove) ++am;
+            check(am >= 6 && !hud.attackMoveArmed, "clicking after A sends the squad on an attack-move");
+
+            key(SDLK_q);
+            int ord = 0; for (int id : hud.squad) if (g.getUnit(id) && g.getUnit(id)->cmd == Cmd::Order && g.getUnit(id)->cmdOrder == Order::Capture) ++ord;
+            check(ord >= 6 && g.regions[cap].order == capOrder, "Q with a squad selected orders the squad, not the castle");
+
+            key(SDLK_r);
+            int none = 0; for (int id : hud.squad) if (g.getUnit(id) && g.getUnit(id)->cmd == Cmd::None) ++none;
+            check(none >= 6, "R releases the squad back to its castle's orders");
+
+            Unit* foe = nullptr; for (auto& u : g.units) if (u.alive && u.team == Empire::Water && !isStatic(u.type)) { foe = &u; break; }
+            foe->pos = base + Vec2{140.f, 120.f};
+            gfx->centerOn(foe->pos);
+            click(SDL_BUTTON_RIGHT, gfx->worldToScreen(foe->pos));
+            int atk = 0; for (int id : hud.squad) if (g.getUnit(id) && g.getUnit(id)->cmd == Cmd::Attack && g.getUnit(id)->cmdTarget == foe->id) ++atk;
+            check(atk >= 6, "right-clicking an enemy unit orders the squad to attack it");
+
+            key(SDLK_a, KMOD_LCTRL);
+            check(hud.squad.size() >= size_t(g.sides[0].units) - 2, "Ctrl+A selects the whole army");
+            gfx->centerOn(g.regions[cap].pos);
+            click(SDL_BUTTON_LEFT, gfx->worldToScreen(g.regions[cap].pos));
+            check(hud.squad.empty() && hud.selected == cap, "clicking a castle selects it and clears the unit selection");
+            for (int id : groups[1]) if (Unit* u = g.getUnit(id)) u->alive = false;
+            g.update(1.f / 60);
+            pruneSquad();
+            check(groups[1].empty() && hud.groupCount[1] == 0, "dead units leave their control group");
+            hud.squad.clear();
+        }
 
         // ---------------- pause menu and settings
         key(SDLK_ESCAPE);
@@ -1047,12 +1348,14 @@ struct App {
 
             if (screen == Screen::Playing) {
                 updateCamera(frame);
+                const double s0 = nowMs();
                 if (!hud.paused && hud.overlay == Overlay::None) {
                     accumulator += frame * float(hud.speed);
                     int steps = 0;
                     while (accumulator >= STEP && steps < 16) { step(STEP); accumulator -= STEP; ++steps; }
                     if (steps == 16) accumulator = 0;
                 }
+                if (fpsReport) { double d = nowMs() - s0; tSim += d; worstSim = std::max(worstSim, d); }
                 routeEvents(frame);
                 handleGameOver();
                 if (game->over) hud.endTimer += frame;
@@ -1074,15 +1377,33 @@ struct App {
                 preview->events.clear();
                 if (preview->over && (previewOverTimer += frame) > 4.f) newPreview();
             }
+            if (screen == Screen::Playing) pruneSquad();
             updateAudio(frame);
+            const double d0 = nowMs();
             render(clockT);
+            const double d1 = nowMs();
             gfx->present();
+            const double presentMs = nowMs() - d1;
+            if (!softPace && presentMs > 250.0 && ++slowPresents >= 2) {
+                // The compositor is holding frames back (a window that is covered or without a frame callback
+                // can stall vsync for a full second). Switch vsync off and pace the frames ourselves instead.
+                SDL_RenderSetVSync(ren, 0);
+                softPace = true;
+                if (fpsReport) std::printf("vsync present blocked for %.0f ms: switching to software frame pacing\n", presentMs);
+            }
+            if (softPace) {
+                const double target = 1000.0 / 90.0, spent = nowMs() - d0;
+                if (spent < target) SDL_Delay(Uint32(target - spent));
+            }
+            if (fpsReport) { double dd = d1 - d0, dp = nowMs() - d1; tDraw += dd; tPresent += dp; worstDraw = std::max(worstDraw, dd); worstPresent = std::max(worstPresent, dp); }
 
             if (fpsReport) {
                 ++fpsFrames;
                 fpsTime += frame;
+                if (frame > worstFrame) { worstFrame = frame; worstAt = screen == Screen::Playing ? game->time : 0; }
                 if (fpsTime >= 2.0) {
-                    std::printf("fps %.1f (%dx%d)\n", fpsFrames / fpsTime, gfx->windowW(), gfx->windowH());
+                    std::printf("fps %.1f (%dx%d) worst frame %.0f ms at game time %.0fs | avg ms sim %.2f draw %.2f present %.2f | worst ms sim %.0f draw %.0f present %.0f\n", fpsFrames / fpsTime, gfx->windowW(), gfx->windowH(), worstFrame * 1000, worstAt, tSim / fpsFrames, tDraw / fpsFrames, tPresent / fpsFrames, worstSim, worstDraw, worstPresent);
+                    worstFrame = 0; tSim = tDraw = tPresent = 0; worstSim = worstDraw = worstPresent = 0;
                     std::fflush(stdout);
                     fpsFrames = 0;
                     fpsTime = 0;

@@ -4,6 +4,7 @@
 #include "Settings.hpp"
 
 #include <SDL.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,14 @@ struct HudState {
     Overlay    overlay = Overlay::None;
     PauseBtn   pauseHover = PauseBtn::None;
     int        settingsHover = -1;  // SettingsRow index
+
+    // squad control
+    std::vector<int> squad;         // selected unit ids, kept sorted
+    bool       boxActive = false;   // drag-selection rectangle (window pixels)
+    int        boxX0 = 0, boxY0 = 0, boxX1 = 0, boxY1 = 0;
+    bool       attackMoveArmed = false;
+    int        groupCount[10] = {}; // units alive in each control group (0-9), for the HUD
+    int        activeGroup = -1;    // group the current selection came from
 };
 
 struct MenuState {
@@ -90,6 +99,8 @@ public:
     void resetEffects();
     void startCinematic(Vec2 focus, double t);
     bool cinematicActive() const { return cine_.active; }
+    void markCommand(Vec2 p, int kind, double t);          // 0 move, 1 attack-move, 2 attack
+    void notify(const std::string& text, Empire team);     // short banner at the top of the map
 
 private:
     struct Xf { float s = 1, ox = 0, oy = 0; };
@@ -149,6 +160,11 @@ private:
     void drawWorld(const Game& g, const HudState& hud, double t);
     void drawTerrain(const Game& g, double t);
     void drawDecor(const Game& g, int x0, int y0, int x1, int y1, double t);
+    void drawFeatures(const Game& g, int x0, int y0, int x1, int y1, double t);   // mountains, bridges, fords
+    void drawTraitProp(const Region& r, double t);
+    void drawSelection(const Game& g, const HudState& hud, double t);
+    void ellipseOutline(float x, float y, float rx, float ry, float thick, SDL_Color c);
+    bool isSelected(int id) const { return selFlag_ && std::binary_search(selFlag_->begin(), selFlag_->end(), id); }
     void drawCastle(const Game& g, const Region& r, const HudState& hud, double t);
     void drawOrdersMarkers(const Game& g, const HudState& hud, double t);
     void drawDecals(double t);
@@ -202,6 +218,8 @@ private:
     // terrain cache
     std::vector<uint32_t> fireBase_, waterBase_, pixels_, glowPixF_, glowPixW_, miniPixels_;
     std::vector<uint8_t>  fireVein_, waterVein_;
+    std::vector<uint32_t> rockBase_, riverBase_;
+    const std::vector<int>* selFlag_ = nullptr;     // selected unit ids for the current frame (sorted)
     std::vector<uint8_t>  nearCastle_;
     uint32_t terrainUid_ = 0, terrainVer_ = 0;
     double   lastTerrainBuild_ = -10;
@@ -215,6 +233,7 @@ private:
     struct Impulse  { double born; float mag; };
     struct Mote     { Vec2 pos, vel; float size; double born; float life; int kind; };   // 0 ember,1 bubble,2 smoke,3 flame,4 spark,5 droplet
     struct Banner   { double born = -100; Empire from = Empire::Fire; };
+    struct Marker   { Vec2 pos; int kind; double born; };
     struct Cine     { bool active = false; double start = 0; Vec2 from, focus; float zoomFrom = 1, zoomTo = 2; };
     std::vector<Corpse>   corpses_;
     std::vector<Decal>    decals_;
@@ -223,6 +242,7 @@ private:
     std::vector<Wave>     waves_;
     std::vector<Impulse>  impulses_;
     std::vector<Mote>     motes_;
+    std::vector<Marker>   markers_;
     Banner  banners_[NUM_REGIONS];
     Cine    cine_;
     Vec2    shakeOff_;

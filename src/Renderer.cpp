@@ -454,6 +454,20 @@ void Renderer::drawGame(const Game& g, const HudState& hud, double t) {
     updateShake(t);
     drawWorld(g, hud, t);
 
+    // drag-selection rectangle
+    if (hud.boxActive) {
+        flush();
+        xf_ = {1, 0, 0};
+        const float x0 = float(std::min(hud.boxX0, hud.boxX1)), y0 = float(std::min(hud.boxY0, hud.boxY1));
+        const float x1 = float(std::min(std::max(hud.boxX0, hud.boxX1), mapRect_.w)), y1 = float(std::max(hud.boxY0, hud.boxY1));
+        rect(x0, y0, x1 - x0, y1 - y0, col(90, 255, 130, 36));
+        rectOutline(x0, y0, x1 - x0, y1 - y0, col(140, 255, 170, 230), 1.5f);
+    }
+    if (hud.attackMoveArmed) {
+        xf_ = {ui_, 0, 0};
+        text(hud.mouseX / ui_ + 14, hud.mouseY / ui_ + 12, "ATTACK-MOVE: CLICK A TARGET", 1.5f, col(255, 200, 100));
+    }
+
     // pause banner
     if (hud.paused && hud.overlay == Overlay::None) {
         xf_ = {ui_, 0, 0};

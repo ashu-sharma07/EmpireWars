@@ -39,6 +39,30 @@ inline Vec2 rot(Vec2 v, float a) {
 }
 inline Vec2 perp(Vec2 v) { return {-v.y, v.x}; }
 
+inline SDL_Color traitColor(Trait t) {
+    switch (t) {
+    case Trait::GoldMine: return col(255, 214, 80);
+    case Trait::Barracks: return col(235, 120, 90);
+    case Trait::Fortress: return col(176, 190, 214);
+    case Trait::Shrine:   return col(190, 150, 255);
+    case Trait::Forge:    return col(255, 150, 60);
+    case Trait::Harbor:   return col(90, 210, 220);
+    default:              return col(200, 200, 200);
+    }
+}
+// icon ids used by Renderer::drawIcon
+inline int traitIcon(Trait t) {
+    switch (t) {
+    case Trait::GoldMine: return 0;
+    case Trait::Barracks: return 9;
+    case Trait::Fortress: return 6;
+    case Trait::Shrine:   return 10;
+    case Trait::Forge:    return 11;
+    case Trait::Harbor:   return 12;
+    default:              return 2;
+    }
+}
+
 inline std::string fmt(const char* f, ...) __attribute__((format(printf, 1, 2)));
 inline std::string fmt(const char* f, ...) {
     char buf[256];

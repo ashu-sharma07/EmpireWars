@@ -12,14 +12,14 @@ struct BtnRect { Btn id; float x, y, w, h; };
 const std::vector<BtnRect>& btnRects() {
     static const std::vector<BtnRect> v = [] {
         std::vector<BtnRect> r;
-        for (int i = 0; i < 4; ++i) r.push_back({static_cast<Btn>(int(Btn::Buy0) + i), 10, 348.f + i * 45, 340, 42});
-        for (int i = 0; i < 3; ++i) r.push_back({static_cast<Btn>(int(Btn::OrderCapture) + i), 10, 531.f + i * 27, 340, 24});
-        r.push_back({Btn::Ability, 10, 624, 340, 40});
+        for (int i = 0; i < 4; ++i) r.push_back({static_cast<Btn>(int(Btn::Buy0) + i), 10, 374.f + i * 45, 340, 42});
+        for (int i = 0; i < 3; ++i) r.push_back({static_cast<Btn>(int(Btn::OrderCapture) + i), 10, 557.f + i * 27, 340, 24});
+        r.push_back({Btn::Ability, 10, 652, 340, 40});
         return r;
     }();
     return v;
 }
-constexpr float LOG_Y0 = 686, LOG_DY = 13;
+constexpr float LOG_Y0 = 712, LOG_DY = 13;
 
 // ---- menu geometry (design space 1140 x 800) ----
 struct MRect { float x, y, w, h; };
@@ -73,7 +73,7 @@ bool Renderer::logAt(int px, int py, const Game& g, Vec2& world) const {
     float lx = (px - panelX_) / ui_, ly = py / ui_;
     if (lx < 8 || lx > PANEL_W - 8 || ly < LOG_Y0 - 2) return false;
     const float UIH = winH_ / ui_;
-    const int rows = std::max(2, int((UIH - 24 - LOG_Y0) / LOG_DY));
+    const int rows = std::max(2, int((UIH - 38 - LOG_Y0) / LOG_DY));
     int row = int((ly - (LOG_Y0 - 2)) / LOG_DY);
     if (row < 0 || row >= rows) return false;
     int k = 0;
@@ -171,6 +171,25 @@ void Renderer::drawIcon(int id, float x, float y, float s, SDL_Color c) {
         }
         circle(x, y, s * 0.22f, mix(c, col(255, 255, 255), 0.5f));
         break;
+    case 9:   // barracks: a tent
+        tri({x - s * 0.5f, y + s * 0.4f}, {x + s * 0.5f, y + s * 0.4f}, {x, y - s * 0.45f}, c);
+        tri({x - s * 0.12f, y + s * 0.4f}, {x + s * 0.12f, y + s * 0.4f}, {x, y - s * 0.05f}, dk);
+        break;
+    case 10:  // shrine: a crystal
+        tri({x - s * 0.3f, y}, {x + s * 0.3f, y}, {x, y - s * 0.5f}, mix(c, col(255, 255, 255), 0.5f));
+        tri({x - s * 0.3f, y}, {x + s * 0.3f, y}, {x, y + s * 0.5f}, c);
+        break;
+    case 11:  // forge: an anvil
+        quad({x - s * 0.5f, y - s * 0.15f}, {x + s * 0.5f, y - s * 0.15f}, {x + s * 0.28f, y + s * 0.08f}, {x - s * 0.28f, y + s * 0.08f}, c);
+        rect(x - s * 0.18f, y + s * 0.08f, s * 0.36f, s * 0.3f, dk);
+        rect(x - s * 0.34f, y + s * 0.32f, s * 0.68f, s * 0.14f, c);
+        break;
+    case 12:  // harbor: an anchor
+        circleOutline(x, y - s * 0.32f, s * 0.14f, s * 0.1f, c);
+        line({x, y - s * 0.2f}, {x, y + s * 0.38f}, s * 0.12f, c);
+        line({x - s * 0.22f, y - s * 0.05f}, {x + s * 0.22f, y - s * 0.05f}, s * 0.1f, c);
+        arc(x, y + s * 0.12f, s * 0.36f, s * 0.12f, 0.15f, PI - 0.15f, c);
+        break;
     default:
         tri({x - s * 0.5f, y + s * 0.42f}, {x + s * 0.5f, y + s * 0.42f}, {x, y - s * 0.5f}, c);
         rect(x - s * 0.06f, y - s * 0.18f, s * 0.12f, s * 0.34f, dk);
@@ -210,7 +229,9 @@ void Renderer::drawMinimap(const Game& g, const HudState& hud, double) {
     const float k = S / WORLD;
     for (const auto& u : g.units) {
         if (!u.alive || isStatic(u.type)) continue;
-        rect(x + u.pos.x * k - 1, y + u.pos.y * k - 1, 2, 2, u.team == Empire::Fire ? col(255, 215, 120) : col(210, 245, 255));
+        const bool sel = !hud.squad.empty() && std::binary_search(hud.squad.begin(), hud.squad.end(), u.id);
+        if (sel) rect(x + u.pos.x * k - 1.5f, y + u.pos.y * k - 1.5f, 3, 3, col(120, 255, 150));
+        else rect(x + u.pos.x * k - 1, y + u.pos.y * k - 1, 2, 2, u.team == Empire::Fire ? col(255, 215, 120) : col(210, 245, 255));
     }
     for (const Region& r : g.regions) {
         float sz = r.capital ? 9.f : 6.f;
@@ -259,7 +280,7 @@ void Renderer::drawHud(const Game& g, const HudState& hud, double t) {
     text(cx, 88, fmt("+%.1f/S", ms.income), 2, col(200, 180, 90));
     drawIcon(1, cx + 4, 116, 9, white);
     text(cx + 12, 112, "ARMY", 1, grey);
-    text(cx, 122, fmt("%d/%d", ms.units, POP_CAP), 2, white);
+    text(cx, 122, fmt("%d/%d", ms.units, g.popCap(me)), 2, white);
     text(cx, 140, fmt("%d TRAINING", g.queued(me)), 1, col(170, 175, 195));
     drawIcon(2, cx + 4, 162, 9, white);
     text(cx + 12, 158, "REGIONS", 1, grey);
@@ -302,6 +323,10 @@ void Renderer::drawHud(const Game& g, const HudState& hud, double t) {
         drawIcon(2, 22, y + 11, 14, theme(sel.owner).accent);
         std::string title = sel.capital ? fmt("%s - CAPITAL", sel.name.c_str()) : fmt("LORD OF %s", sel.name.c_str());
         text(34, y + 5, title, 2, theme(sel.owner).accent);
+        if (sel.trait != Trait::None) {
+            drawIcon(traitIcon(sel.trait), PANEL_W - 20, y + 11, 13, traitColor(sel.trait));
+            text(PANEL_W - 31, y + 8, traitName(sel.trait), 1, traitColor(sel.trait), 2);
+        }
         if (const Unit* l = g.lord(sel.id)) {
             float fr = std::clamp(l->hp / l->maxHp, 0.f, 1.f);
             rect(16, y + 24, 150, 8, col(0, 0, 0));
@@ -314,8 +339,41 @@ void Renderer::drawHud(const Game& g, const HudState& hud, double t) {
         else if (!sel.queue.empty()) {
             st = fmt("TRAINING %s %.0fS", statsFor(sel.owner, sel.queue.front().type).name, std::max(0.f, sel.queue.front().remaining));
             if (sel.queue.size() > 1) st += fmt("  (+%d QUEUED)", int(sel.queue.size()) - 1);
-        } else st = "IDLE - READY TO RECRUIT";
-        text(16, y + 38, st, 1, grey);
+        } else st = sel.trait != Trait::None ? traitEffect(sel.trait) : "IDLE - READY TO RECRUIT";
+        text(16, y + 38, st, 1, sel.queue.empty() && sel.lock <= 0 && sel.trait != Trait::None ? traitColor(sel.trait) : grey);
+    }
+
+    // --- squad strip ---
+    {
+        const float y = 346, h = 24;
+        if (!hud.squad.empty()) {
+            int cnt[NUM_BUYABLE] = {0, 0, 0, 0};
+            float hp = 0, mx = 0;
+            int n = 0;
+            for (int id : hud.squad)
+                if (const Unit* u = g.getUnit(id)) {
+                    if (int(u->type) < NUM_BUYABLE) cnt[int(u->type)]++;
+                    hp += u->hp; mx += u->maxHp; ++n;
+                }
+            drawButtonBox(10, y, PANEL_W - 20, h, col(20, 44, 30), col(120, 255, 150));
+            drawIcon(1, 22, y + 12, 12, col(130, 255, 160));
+            text(34, y + 8, fmt("SQUAD %d", n), 1.5f, col(210, 255, 220));
+            static const char* tl[4] = {"S", "A", "M", "T"};
+            float tx = 126;
+            for (int i = 0; i < NUM_BUYABLE; ++i)
+                if (cnt[i] > 0) { text(tx, y + 8, fmt("%s%d", tl[i], cnt[i]), 1.5f, col(230, 240, 235)); tx += 34; }
+            const float fr = mx > 0 ? hp / mx : 0.f;
+            rect(PANEL_W - 78, y + 9, 56, 6, col(0, 0, 0));
+            rect(PANEL_W - 77, y + 10, 54 * fr, 4, fr > 0.5f ? col(90, 220, 90) : fr > 0.25f ? col(240, 200, 60) : col(235, 70, 60));
+            if (hud.activeGroup >= 0) text(PANEL_W - 82, y + 8, fmt("G%d", hud.activeGroup), 1.5f, gold, 2);
+        } else {
+            drawButtonBox(10, y, PANEL_W - 20, h, col(20, 22, 32), col(60, 64, 80));
+            std::string gs;
+            for (int k = 1; k <= 9; ++k)
+                if (hud.groupCount[k] > 0) gs += fmt("%d:%d ", k, hud.groupCount[k]);
+            text(16, y + 8, "DRAG TO SELECT UNITS", 1, col(130, 136, 156));
+            if (!gs.empty()) text(PANEL_W - 16, y + 8, "GROUPS " + gs, 1, gold, 2);
+        }
     }
 
     // --- recruit buttons ---
@@ -332,7 +390,7 @@ void Renderer::drawHud(const Game& g, const HudState& hud, double t) {
         drawMenuUnitIcon(me, ut, b.x + 22, b.y + 21, t);
         alphaMul_ = 1.f;
         SDL_Color tc = afford ? white : col(110, 112, 125);
-        text(b.x + 46, b.y + 5, fmt("[%d] %s", i + 1, st.name), 2, tc);
+        text(b.x + 46, b.y + 5, fmt("[%c] %s", "ZXCV"[i], st.name), 2, tc);
         if (!allowed) text(b.x + b.w - 8, b.y + 7, "CAPITAL ONLY", 1, col(200, 120, 100), 2);
         else text(b.x + b.w - 8, b.y + 5, fmt("%dG", st.cost), 2, afford ? gold : col(170, 80, 70), 2);
         text(b.x + 46, b.y + 25, fmt("HP %d  DMG %.0f  RNG %d  %.0fS", int(st.hp), st.heal > 0 ? st.heal : st.damage, int(st.range), trainTime(ut)), 1,
@@ -346,7 +404,7 @@ void Renderer::drawHud(const Game& g, const HudState& hud, double t) {
     static const int   orderIcon[3]  = {4, 5, 6};
     for (int i = 0; i < 3; ++i) {
         const BtnRect& b = btnRects()[4 + i];
-        const bool active = sel.order == orderIds[i] && sel.owner == me;
+        const bool active = hud.squad.empty() && sel.order == orderIds[i] && sel.owner == me;
         const bool hover = hud.hover == b.id;
         drawButtonBox(b.x, b.y, b.w, b.h, active ? withAlpha(th.body, 90) : (hover ? col(52, 58, 82) : col(34, 38, 56)),
                       active ? th.accent : withAlpha(th.glow, 110));
@@ -356,9 +414,10 @@ void Renderer::drawHud(const Game& g, const HudState& hud, double t) {
         if (i == 1 && sel.assaultTarget >= 0 && sel.order == Order::Assault) d = "-> " + g.regions[sel.assaultTarget].name;
         text(b.x + b.w - 8, b.y + 9, d, 1, active ? white : grey, 2);
     }
-    text(10, 614, sel.order == Order::Rally ? "RALLY POINT ACTIVE - RIGHT-CLICK TO MOVE IT"
-                                            : "RIGHT-CLICK: RALLY POINT / ENEMY CASTLE = ASSAULT", 1,
-         sel.order == Order::Rally ? th.accent : col(120, 126, 145));
+    if (!hud.squad.empty()) text(10, 641, "ORDERS APPLY TO THE SQUAD  (R = BACK TO CASTLE)", 1, col(130, 255, 160));
+    else text(10, 641, sel.order == Order::Rally ? "RALLY POINT ACTIVE - RIGHT-CLICK TO MOVE IT"
+                                                  : "RIGHT-CLICK: RALLY POINT / ENEMY CASTLE = ASSAULT", 1,
+              sel.order == Order::Rally ? th.accent : col(120, 126, 145));
 
     // --- emperor ability ---
     {
@@ -370,7 +429,7 @@ void Renderer::drawHud(const Game& g, const HudState& hud, double t) {
         drawIcon(7, b.x + 18, b.y + 14, 16, ready ? gold : col(110, 112, 125));
         text(b.x + 34, b.y + 5, fmt("[SPACE] %s", abilityName(me)), 2, ready ? white : col(120, 122, 135));
         text(b.x + b.w - 8, b.y + 5, ready ? "READY" : fmt("%.0fS", ms.abilityCd), 2, ready ? gold : col(170, 120, 90), 2);
-        float fr = 1.f - ms.abilityCd / ABILITY_COOLDOWN;
+        float fr = 1.f - ms.abilityCd / g.abilityCooldown(me);
         rect(b.x + 8, b.y + 26, b.w - 16, 9, col(0, 0, 0));
         rect(b.x + 9, b.y + 27, (b.w - 18) * fr, 7, ready ? gold : th.body);
         if (ready) {
@@ -381,8 +440,8 @@ void Renderer::drawHud(const Game& g, const HudState& hud, double t) {
     }
 
     // --- event log (click an entry to jump to where it happened) ---
-    text(10, 672, "EVENTS  (CLICK TO JUMP)", 1, grey);
-    const int rows = std::max(2, int((UIH - 24 - LOG_Y0) / LOG_DY));
+    text(10, 698, "EVENTS  (CLICK TO JUMP)", 1, grey);
+    const int rows = std::max(2, int((UIH - 38 - LOG_Y0) / LOG_DY));
     int row = 0;
     Vec2 hoverPos;
     const bool rowHover = hud.mouseX >= 0 && logAt(hud.mouseX, hud.mouseY, g, hoverPos);
@@ -392,7 +451,8 @@ void Renderer::drawHud(const Game& g, const HudState& hud, double t) {
         if (row == hoverRow) rect(8, LOG_Y0 + row * LOG_DY - 2, PANEL_W - 16, LOG_DY, col(255, 255, 255, 28));
         text(10, LOG_Y0 + row * LOG_DY, fmt("%s %s", clockStr(it->time).c_str(), it->text.c_str()), 1, withAlpha(theme(it->team).glow, row == hoverRow ? 255.f : a));
     }
-    text(10, UIH - 12, "TAB CASTLE  P PAUSE  +/- SPEED  F FULL  M MUTE  ESC MENU", 1, col(112, 118, 135));
+    text(10, UIH - 26, "A ATTACK-MOVE  S STOP  R RELEASE  CTRL+1-9 GROUP", 1, col(112, 118, 135));
+    text(10, UIH - 13, "TAB CASTLE  P PAUSE  +/- SPEED  F FULL  M MUTE  ESC MENU", 1, col(112, 118, 135));
 }
 
 void Renderer::drawToasts(const Game&, const HudState& hud, double t) {
@@ -425,20 +485,36 @@ void Renderer::drawTooltip(const Game& g, const HudState& hud) {
     if (hud.mouseX < 0 || !inMap(hud.mouseX, hud.mouseY) || hud.overlay != Overlay::None) return;
     Vec2 w = screenToWorld(hud.mouseX, hud.mouseY);
     int rid = g.castleAt(w, 6.f);
-    if (rid < 0) return;
+    if (rid < 0) {   // plain ground: only describe notable terrain
+        if (w.x < 0 || w.y < 0 || w.x >= WORLD || w.y >= WORLD) return;
+        Terrain tt = g.terrainAt(w);
+        if (tt == Terrain::Plain) return;
+        std::string a = terrainName(tt), b = terrainEffect(tt);
+        xf_ = {ui_, 0, 0};
+        float x = hud.mouseX / ui_ + 14, y = hud.mouseY / ui_ + 14;
+        float w1 = std::max(textWidth(a, 2), textWidth(b, 1)) + 16;
+        if (x + w1 > mapRect_.w / ui_) x = mapRect_.w / ui_ - w1 - 4;
+        drawButtonBox(x, y, w1, 34, col(14, 16, 26, 235), col(190, 190, 200, 230));
+        text(x + 8, y + 5, a, 2, col(235, 235, 240));
+        text(x + 8, y + 23, b, 1, col(170, 176, 196));
+        return;
+    }
     const Region& r = g.regions[rid];
     const Unit* l = g.lord(rid);
     std::string l1 = fmt("%s%s", r.name.c_str(), r.capital ? " (CAPITAL)" : "");
     std::string l2 = fmt("%s  LORD %d/%d", r.owner == Empire::Fire ? "FIRE" : "WATER", l ? int(l->hp) : 0, l ? int(l->maxHp) : 0);
     std::string l3 = fmt("CONTROL %d%%  TILES %d", int(r.control() * 100 + 0.5f), r.tiles);
     xf_ = {ui_, 0, 0};
+    const bool tr = r.trait != Trait::None;
+    std::string l4 = tr ? std::string(traitName(r.trait)) + ": " + traitEffect(r.trait) : "";
     float x = hud.mouseX / ui_ + 14, y = hud.mouseY / ui_ + 14;
-    float w1 = std::max({textWidth(l1, 2), textWidth(l2, 1), textWidth(l3, 1)}) + 16;
+    float w1 = std::max({textWidth(l1, 2), textWidth(l2, 1), textWidth(l3, 1), textWidth(l4, 1)}) + 16;
     if (x + w1 > mapRect_.w / ui_) x = mapRect_.w / ui_ - w1 - 4;
-    drawButtonBox(x, y, w1, 50, col(14, 16, 26, 235), withAlpha(theme(r.owner).glow, 230));
+    drawButtonBox(x, y, w1, tr ? 62 : 50, col(14, 16, 26, 235), withAlpha(theme(r.owner).glow, 230));
     text(x + 8, y + 5, l1, 2, theme(r.owner).accent);
     text(x + 8, y + 24, l2, 1, col(230, 230, 235));
     text(x + 8, y + 36, l3, 1, col(170, 176, 196));
+    if (tr) text(x + 8, y + 48, l4, 1, traitColor(r.trait));
 }
 
 // ===================================================== pause / settings ====

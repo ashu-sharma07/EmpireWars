@@ -2,7 +2,7 @@
 
 A single-player 2D real-time strategy game in C++17 and SDL2. You command the **Fire Empire** (red) or the **Water Empire** (blue). The computer commands the other one.
 
-The world is split into **12 regions**. Each region has a castle and a **Lord** who rules it. Each empire also has an **Emperor** in its capital, the biggest castle. At the start each empire owns exactly 6 regions, exactly 50% of the land, scattered at random. You win by either:
+The world is split into **16 regions**. Each region has a castle and a **Lord** who rules it. Each empire also has an **Emperor** in its capital, the biggest castle. At the start each empire owns exactly 8 regions, exactly 50% of the land, scattered at random. You win by either:
 
 * **killing the enemy Emperor**, or
 * **owning 100% of the tiles**.
@@ -37,27 +37,62 @@ Gold comes from the tiles you control and goes into one shared treasury. Spend i
 
 | Input | Action |
 |---|---|
-| Left-click a castle, `Tab` / `Shift+Tab` | Select one of your castles (recruiting and orders apply to it) |
-| `1` `2` `3` `4` or click | Train a unit at the selected castle |
-| `Q` Capture | The castle's army raids the nearest enemy tiles |
-| `W` Assault | The castle's army attacks an enemy castle (nearest by default) |
-| `E` Defend | The castle's army guards its castle |
-| `Shift` + `Q` `W` `E` | Same order for all your castles |
-| Right-click an enemy castle | Assault that castle |
-| Right-click the ground | Rally point for the selected castle (`Shift`: all castles) |
+| Left-click a castle, `Tab` / `Shift+Tab` | Select one of your castles (recruiting and castle orders apply to it) |
+| `Z` `X` `C` `V` or click | Train a unit at the selected castle |
+| **Drag with the left button** | Box-select your units. `Shift` adds to the selection |
+| Click a unit, double-click a unit | Select it / every unit of that type on screen |
+| `Ctrl+A` | Select your whole army |
+| `Ctrl+1`..`9` | Save the selection as a control group (`Shift+1`..`9` adds to it) |
+| `1`..`9` | Select a control group. Press it twice to centre the camera on it |
+| Right-click the ground | Move the selected units there. Without a selection: rally point for the selected castle (`Shift`: all castles) |
+| Right-click an enemy unit | Attack it |
+| Right-click an enemy castle | Attack that castle and its Lord (with no units selected: the castle's army assaults it) |
+| `A`, then left-click | Attack-move: walk there and fight whatever is met on the way |
+| `S` | Stop and hold position |
+| `R` | Release the selected units back to their castle's orders |
+| `Q` Capture, `W` Assault, `E` Defend | Order for the selected units, or for the selected castle's army if no units are selected. `Shift`: all castles |
 | `Space` | Emperor power (30 s cooldown) |
-| Arrow keys, drag with the left or middle mouse button, screen edge (fullscreen) | Move the camera |
+| Arrow keys, middle-drag, screen edge (fullscreen) | Move the camera |
 | Mouse wheel, `PageUp` / `PageDown` | Zoom |
-| Click or drag on the minimap | Jump the camera. Right-click it to send the army there |
-| `C` / `Home` | Centre on the selected castle / the capital |
+| Click or drag on the minimap | Jump the camera. Right-click it to give an order there |
+| `Home` | Centre on the capital |
 | `P` | Pause |
-| `Esc` | Pause menu (Resume, Settings, Quit to menu) |
+| `Esc` | Cancel attack-move, otherwise the pause menu (Resume, Settings, Quit to menu) |
 | `M` | Mute / unmute all sound |
 | Click an alert banner or an entry in the event list | Jump the camera to where it happened |
 | `+` / `-` | Game speed x1, x2, x4 |
 | `F` / `F11` / `Alt+Enter` | Fullscreen |
 
+Units you give a direct order stop following their castle until they finish it (a Move or Attack-move ends with the unit holding its position) or you press `R`. Selected units show a green ring, and a dashed line to their destination.
+
 Menu: arrow keys or `1`/`2` choose the empire, up/down changes difficulty, `Enter` starts. You can also click.
+
+## Region specialties
+
+Every empire gets the same set of specialties on its seven non-capital regions, only the positions differ. A specialty works for whoever holds the region (and still holds most of its land), so capturing one moves the bonus to the conqueror.
+
+| Specialty | Effect |
+|---|---|
+| Gold Mine (two per empire) | +1.6 gold per second |
+| Barracks | Trains two units at a time, 30% faster |
+| Fortress | Stronger walls (units beside it take 40% less damage instead of 25%), Lord has +35% health and heals faster |
+| Shrine | Emperor power recharges 4 seconds faster (minimum 14 s) |
+| Forge | All your units deal +8% damage (two Forges: +16%) |
+| Harbor | Army limit +10 |
+
+Each region shows its specialty as a small scene beside the castle and an icon next to its name. Hover a castle for details.
+
+## Terrain
+
+The world has rivers, mountain ridges and bridges. There is no pathfinding and terrain never blocks anything: units simply move at different speeds, and they steer a little towards faster ground, so bridges, fords and mountain passes become the natural routes.
+
+| Ground | Speed | Other |
+|---|---|---|
+| Plains | normal | |
+| River | -55% | units take 10% more damage |
+| Ford | -20% | shallow crossing |
+| Bridge | +10% | road |
+| Mountain | -45% | units take 20% less damage and shoot 15% farther |
 
 ## Graphics and sound
 
@@ -82,15 +117,15 @@ Settings (`Esc` in game, or the Settings button in the menu) are saved to `~/.co
 | Ranged | Ember Archer (70g, 4s), flaming arrows | Frost Archer (70g, 4s), slows targets |
 | Magic | Pyromancer (120g, 6s), area fireball | Tide Priest (110g, 6s), heals allies |
 | Heavy | Magma Titan (220g, 10s), ground slam | Kraken Guard (220g, 10s), slowing sweep |
-| Emperor | 1400 HP, strong ranged attack | 1700 HP, regenerates |
+| Emperor | 1500 HP, strong ranged attack | 1700 HP, regenerates |
 | Lord | 720 HP, strong ranged attack | 740 HP, slowing attack |
 | Emperor power | **Inferno**: 90 damage and burning to all enemies nearby | **Tidal Surge**: damages and slows enemies, heals your army |
 
-Burning deals 4 damage per second. Slowed units move at 55% speed. Each empire can field up to 90 units, counting those in training.
+Burning deals 4 damage per second. Slowed units move at 55% speed. Each empire can field up to 90 units (plus 10 per Harbor), counting those in training.
 
 ## Difficulty
 
-The AI always plays by the same rules. Difficulty changes its reaction speed, how readily it attacks, and its income (Easy 0.8x, Normal 1x, Hard 1.25x). The AI picks the castle that recruits each unit, chooses an enemy castle to campaign against, and defends castles that come under threat.
+The AI always plays by the same rules. Difficulty changes its reaction speed, how readily it attacks, and its income (Easy 0.8x, Normal 1x, Hard 1.25x). The AI picks the castle that recruits each unit, chooses an enemy castle to campaign against (valuing specialties), and defends castles that come under threat.
 
 ## Command line
 
@@ -106,11 +141,11 @@ The AI always plays by the same rules. Difficulty changes its reaction speed, ho
 SDL_VIDEODRIVER=dummy ./build/EmpireWars --screenshot shot.bmp --at 120 --seed 7 --size 1920x1080 --zoom 0
 ```
 
-`--screenshot` also accepts `--zoom Z` (0 shows the whole world), `--focus REGION`, `--cast` (both Emperors use their power) and `--overlay pause|settings`. `EW_FPS=1` prints the frame rate and `EW_SPEED=4` starts the game at 4x speed. Test and screenshot modes never read or write your settings file.
+`--screenshot` also accepts `--zoom Z` (0 shows the whole world), `--focus REGION`, `--cast` (both Emperors use their power), `--demo-squad` (select the army and give it an order) and `--overlay pause|settings`. `EW_FPS=1` prints the frame rate and `EW_SPEED=4` starts the game at 4x speed. If your desktop stalls vsync (a window that is covered can block for a second), the game switches to its own 90 Hz frame pacing. Test and screenshot modes never read or write your settings file.
 
 ## Balance
 
-`--simulate` runs AI-vs-AI games without graphics. Over 480 Normal games at a 30 Hz step the empires were even (Fire 231 wins, Water 248). At the real 60 Hz step, 240 games gave Fire 106 and Water 133. Nearly every game ends with an Emperor kill, averaging 6 to 7 minutes. An AI that reaches its unit cap attacks instead of waiting, which removed a stalemate that stopped about 6% of games.
+`--simulate` runs AI-vs-AI games without graphics. Over 480 Normal games at the real 60 Hz step the empires were even (Fire 221 wins, Water 259), no game was unfinished, and games averaged about 9 minutes. Every game ends with an Emperor kill. A Barracks that made units cheaper swung the game to 86% for Fire, so it trains faster instead. Removing any single specialty keeps the split between 42% and 56%.
 
 ## Source layout
 

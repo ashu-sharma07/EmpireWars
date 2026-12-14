@@ -12,6 +12,18 @@ namespace ew {
 
 struct RGB { uint8_t r, g, b; };
 
+// Direct orders given to individual units (squad control). A unit with no command follows the
+// orders of the castle it came from.
+enum class Cmd : uint8_t {
+    None,         // follow the home castle's order
+    Move,         // walk to a point ignoring enemies, then hold there
+    AttackMove,   // walk to a point fighting whatever is met on the way, then hold there
+    Attack,       // chase and kill one unit
+    Siege,        // march on an enemy castle and kill its Lord
+    Hold,         // stay here, fight what comes close, return afterwards
+    Order         // follow Capture / Assault / Defend on its own (squad Q/W/E)
+};
+
 struct Unit {
     int      id = -1;
     Empire   team = Empire::Fire;
@@ -29,6 +41,11 @@ struct Unit {
     float    phase = 0;       // animation phase (visual)
     int      target = -1;     // unit id
     int      cell = -1;       // tile being captured
+    Cmd      cmd = Cmd::None;
+    Vec2     cmdPos;          // Move / AttackMove / Hold destination
+    int      cmdTarget = -1;  // Attack: unit id. Siege and Order(Assault): region id
+    Order    cmdOrder = Order::Capture;
+    float    steer = 0;       // current local steering offset (radians)
     bool     moving = false;  // (visual)
     bool     alive = true;
 
@@ -75,7 +92,7 @@ struct GameEvent {
     int       region = -1;
 };
 
-struct QueueItem { UnitType type; float remaining; };
+struct QueueItem { UnitType type; float remaining; int paid; };
 
 // A province: a fixed patch of tiles with one castle and one Lord (the Emperor in the capital).
 struct Region {
@@ -85,6 +102,7 @@ struct Region {
     bool        capital = false;
     Vec2        pos;                 // castle centre
     float       radius = 30;         // castle half-size in pixels
+    Trait       trait = Trait::None;
     int         lordId = -1;
     int         tiles = 0;           // total tiles in the region
     int         held[2] = {0, 0};    // tiles currently controlled by each empire
@@ -98,7 +116,7 @@ struct Region {
     float       lock = 0;            // seconds left before a conquered castle can recruit
     float       lastAlert = -100.f;
 
-    int   lanes() const { return capital ? 2 : 1; }
+    int   lanes() const { return capital || trait == Trait::Barracks ? 2 : 1; }
     float control() const { return tiles ? float(held[idx(owner)]) / tiles : 1.f; }
     bool  fortified() const { return control() >= 0.5f; }   // owner still holds most of the land
 };
@@ -135,6 +153,14 @@ public:
     void setAssault(Empire e, int region, int targetRegion);
     bool useAbility(Empire e);
 
+    // ---- squad commands: direct orders for individual units ----
+    void commandMove(Empire e, const std::vector<int>& ids, Vec2 p, bool attackMove);
+    void commandAttackUnit(Empire e, const std::vector<int>& ids, int target);
+    void commandAttackCastle(Empire e, const std::vector<int>& ids, int region);
+    void commandStop(Empire e, const std::vector<int>& ids);       // hold position
+    void commandRelease(Empire e, const std::vector<int>& ids);    // back to the castle's orders
+    void commandOrder(Empire e, const std::vector<int>& ids, Order o);
+
     // ---- queries ----
     Unit*       getUnit(int id);
     const Unit* getUnit(int id) const;
@@ -144,10 +170,18 @@ public:
     int         queued(Empire e) const;
     int         regionCount(Empire e) const;
     int         castleAt(Vec2 p, float pad = 0.f) const;       // region whose castle covers p, or -1
+    Terrain     terrainAt(Vec2 p) const { return static_cast<Terrain>(terrain[cellOf(p)]); }
+    int         popCap(Empire e) const { return POP_CAP + HARBOR_POP * traitCount[idx(e)][int(Trait::Harbor)]; }
+    float       abilityCooldown(Empire e) const;
+    int         goldMines(Empire e) const { return traitCount[idx(e)][int(Trait::GoldMine)]; }
+    float       forgeBonus(Empire e) const { return FORGE_DAMAGE * std::min(2, traitCount[idx(e)][int(Trait::Forge)]); }
 
     // ---- state (public: read by renderer/AI) ----
     std::array<uint8_t, CELLS> owner{};          // Empire per tile (who controls it right now)
     std::array<uint8_t, CELLS> regionOf{};       // region id per tile (fixed)
+    std::array<uint8_t, CELLS> terrain{};        // Terrain per tile (fixed geography)
+    std::array<uint8_t, CELLS> terrainDir{};     // bridges: 1 = planks run north-south, 0 = east-west
+    int traitCount[2][NUM_TRAITS] = {};          // traits each empire currently benefits from
     std::array<float, CELLS>   progress{};       // capture progress 0..1
     std::array<float, CELLS>   flash{};          // flip flash (visual)
     std::array<int, CELLS>     claim{};          // unit id heading for this tile
@@ -177,6 +211,12 @@ private:
 
     void generateWorld();
     void placeCastles();
+    void assignTraits();
+    void generateTerrain();
+    void updateTraitCache();
+    Order effectiveOrder(const Unit& u) const;
+    int  nearestEnemyRegion(Vec2 p, Empire team) const;
+    Vec2 steerDir(Unit& u, Vec2 dir);
     Unit& addUnit(Empire t, UnitType type, Vec2 pos, int home);
     void  updateCastles(float dt);
     void  updateUnit(Unit& u, float dt);

@@ -66,7 +66,7 @@ UnitType AI::chooseUnit(const Game& g) {
     }
     if (melee > ranged * 1.5f + 2) { w[1] += 2.f; w[2] += 1.f; }       // answer melee rushes with range
     if (ranged > melee * 1.5f + 2) { w[0] += 2.f; w[3] += 1.f; }       // close in on archers and mages
-    if (team_ == Empire::Water && mine[2] * 7 < army) w[2] += 3.f;     // keep a few healers around
+    if (team_ == Empire::Water && mine[2] * 7 < army) w[2] += 3.f;     // keep a few healers around     // keep a few healers around
     if (g.sides[idx(team_)].gold > 500) w[3] += 2.f;                   // rich: buy heavy units
 
     float total = 0;
@@ -91,6 +91,7 @@ int AI::chooseCastle(const Game& g, UnitType t) {
             if (u.alive && u.team != team_ && !isStatic(u.type) && distSq(u.pos, r.pos) < 260.f * 260.f) ++threat;
         score += threat * 1.5f;
         if (r.capital) score += 0.8f;
+        if (r.trait == Trait::Barracks) score += 0.9f;     // two lanes and a discount
         if (target_ >= 0) score -= dist(r.pos, g.regions[target_].pos) / 700.f;
         score -= float(r.queue.size());
         if (const Unit* l = g.lord(r.id); l && l->hp < l->maxHp * 0.6f) score += 1.f;
@@ -107,7 +108,7 @@ void AI::planOrders(Game& g) {
     const float rushRatio = diff_ == Difficulty::Easy ? 1.8f : diff_ == Difficulty::Normal ? 1.35f : 1.2f;
 
     // An empire at its unit cap gains nothing by waiting, so it attacks whatever the ratio is.
-    const bool crowded = me.units + g.queued(team_) >= int(POP_CAP * 0.85f);
+    const bool crowded = me.units + g.queued(team_) >= int(g.popCap(team_) * 0.85f);
     if (attacking_) {
         if ((ratio < 0.8f && !crowded) || me.units < 6) attacking_ = false;
     } else if ((me.units >= 14 && ratio > rushRatio) || crowded) {
@@ -130,6 +131,15 @@ void AI::planOrders(Game& g) {
         float score = dist(centre, r.pos) / 250.f + powerNear(g, opposite(team_), r.pos, 250.f) / 150.f;
         if (const Unit* l = g.lord(r.id)) score += l->hp / l->maxHp;
         if (r.capital) score += ratio > 1.6f ? -1.5f : 3.f;
+        switch (r.trait) {
+        case Trait::GoldMine: score -= 1.0f; break;
+        case Trait::Barracks: score -= 0.6f; break;
+        case Trait::Shrine:   score -= 0.6f; break;
+        case Trait::Forge:    score -= 0.7f; break;
+        case Trait::Harbor:   score -= 0.3f; break;
+        case Trait::Fortress: score += 0.5f; break;      // hard to take
+        default: break;
+        }
         if (score < bestScore) { bestScore = score; target_ = r.id; }
     }
 

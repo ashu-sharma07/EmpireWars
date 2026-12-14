@@ -7,7 +7,7 @@ namespace ew {
 using namespace rd;
 
 namespace {
-constexpr int TEXEL = 6;                 // terrain texture resolution: texels per tile
+constexpr int TEXEL = 5;                 // terrain texture resolution: texels per tile
 constexpr int TS = GRID * TEXEL;
 constexpr int MINI = GRID * 2;           // minimap texture resolution
 constexpr int CLOUD = 128;
@@ -24,6 +24,8 @@ void Renderer::buildBaseTerrain() {
     waterBase_.resize(TS * TS);
     fireVein_.resize(TS * TS);
     waterVein_.resize(TS * TS);
+    rockBase_.resize(TS * TS);
+    riverBase_.resize(TS * TS);
     for (int y = 0; y < TS; ++y) {
         for (int x = 0; x < TS; ++x) {
             const float u = (x + 0.5f) / TEXEL, v = (y + 0.5f) / TEXEL;   // tile units
@@ -80,6 +82,22 @@ void Renderer::buildBaseTerrain() {
                 waterBase_[i] = pack(int(r + 14 * vein), int(g + 24 * vein), int(b + 20 * vein));
                 waterVein_[i] = uint8_t(std::clamp(vein, 0.f, 1.f) * 255.f);
             }
+            // --- Rock: grey mountain stone with darker strata ---
+            {
+                float n = fbm(u * 0.5f + 20.f, v * 0.5f + 8.f, 51, 3);
+                float m = fbm(u * 2.2f, v * 2.2f, 57, 2);
+                float strata = std::sin((u * 0.8f + v * 1.3f) * 3.2f + n * 6.f) * 0.5f + 0.5f;
+                float r = 100 + n * 44 + (m - 0.5f) * 26 - strata * 16 + sp * 8;
+                float g = 94 + n * 40 + (m - 0.5f) * 24 - strata * 14 + sp * 8;
+                float b = 98 + n * 38 + (m - 0.5f) * 24 - strata * 10 + sp * 8;
+                rockBase_[i] = pack(int(r), int(g), int(b));
+            }
+            // --- River: deep clear water ---
+            {
+                float n = fbm(u * 0.35f, v * 0.35f, 61, 3);
+                float m = fbm(u * 1.4f, v * 1.4f, 67, 2);
+                riverBase_[i] = pack(int(20 + n * 16 + (m - 0.5f) * 8), int(86 + n * 44 + (m - 0.5f) * 14), int(168 + n * 40 + (m - 0.5f) * 14));
+            }
         }
     }
     pixels_.assign(TS * TS, 0);
@@ -106,9 +124,15 @@ void Renderer::buildClouds() {
 }
 
 void Renderer::rebuildTerrain(const Game& g) {
-    static float own[CELLS];
-    for (int c = 0; c < CELLS; ++c) own[c] = g.owner[c] == idx(Empire::Water) ? 1.f : 0.f;
-
+    static float own[CELLS], rivM[CELLS], fordM[CELLS], mtnM[CELLS], brM[CELLS];
+    for (int c = 0; c < CELLS; ++c) {
+        own[c] = g.owner[c] == idx(Empire::Water) ? 1.f : 0.f;
+        const Terrain tt = static_cast<Terrain>(g.terrain[c]);
+        rivM[c] = (tt == Terrain::River || tt == Terrain::Ford || tt == Terrain::Bridge) ? 1.f : 0.f;
+        fordM[c] = (tt == Terrain::Ford || tt == Terrain::Bridge) ? 1.f : 0.f;
+        mtnM[c] = tt == Terrain::Mountain ? 1.f : 0.f;
+        brM[c] = tt == Terrain::Bridge ? 1.f : 0.f;
+    }
     static int   xi0[TS], xi1[TS];
     static float xt[TS];
     for (int x = 0; x < TS; ++x) {
@@ -134,17 +158,43 @@ void Renderer::rebuildTerrain(const Game& g) {
             float r = (fp & 255) * (1 - s) + (wp & 255) * s;
             float gg = ((fp >> 8) & 255) * (1 - s) + ((wp >> 8) & 255) * s;
             float bb = ((fp >> 16) & 255) * (1 - s) + ((wp >> 16) & 255) * s;
+            // geography masks, sampled with the same bilinear weights
+            auto bil = [&](const float* A) {
+                float aa = A[y0 * GRID + xi0[x]], bb2 = A[y0 * GRID + xi1[x]], cc = A[y1 * GRID + xi0[x]], dd = A[y1 * GRID + xi1[x]];
+                return (aa * (1 - xt[x]) + bb2 * xt[x]) * (1 - ty) + (cc * (1 - xt[x]) + dd * xt[x]) * ty;
+            };
+            const float rm = bil(rivM), fm = bil(fordM), mm = bil(mtnM), bm = bil(brM);
+            const float s3 = smooth(0.38f, 0.62f, rm), s2 = smooth(0.40f, 0.60f, mm);
+
             float e = std::abs(f - 0.5f);
             if (e < EDGE) {                         // glowing frontier line between the empires
                 float k = 1.f - e / EDGE;
-                k = k * k * 0.7f;
+                k = k * k * 0.7f * (1.f - 0.8f * std::max(s3, s2));
                 r += (255 - r) * k; gg += (236 - gg) * k; bb += (190 - bb) * k;
+            }
+            if (mm > 0.02f) {                       // mountains: bare rock, darker foothills around them
+                uint32_t rp = rockBase_[i];
+                float foot = smooth(0.08f, 0.42f, mm) * (1.f - s2) * 0.38f;
+                r *= 1.f - foot; gg *= 1.f - foot; bb *= 1.f - foot;
+                r = r * (1 - s2) + (rp & 255) * s2;
+                gg = gg * (1 - s2) + ((rp >> 8) & 255) * s2;
+                bb = bb * (1 - s2) + ((rp >> 16) & 255) * s2;
+            }
+            if (rm > 0.02f) {                       // rivers: muddy banks, deep water, pale shallows at fords
+                float bank = smooth(0.10f, 0.40f, rm) * (1.f - s3) * 0.6f;
+                r = r * (1 - bank) + 92 * bank; gg = gg * (1 - bank) + 80 * bank; bb = bb * (1 - bank) + 60 * bank;
+                uint32_t wp = riverBase_[i];
+                float shallow = fm * s3 * 0.75f;
+                float wr = (wp & 255) * (1 - shallow) + 110 * shallow;
+                float wg = ((wp >> 8) & 255) * (1 - shallow) + 188 * shallow;
+                float wb = ((wp >> 16) & 255) * (1 - shallow) + 206 * shallow;
+                r = r * (1 - s3) + wr * s3; gg = gg * (1 - s3) + wg * s3; bb = bb * (1 - s3) + wb * s3;
             }
             pixels_[i] = pack(int(r), int(gg), int(bb));
 
-            // animated glow layers (additive): lava cracks over Fire land, caustics over Water
-            float lv = fireVein_[i] * (1.f - s) * (1.f / 255.f);
-            float cv = waterVein_[i] * s * (1.f / 255.f);
+            // animated glow layers (additive): lava cracks over Fire land, caustics over Water and rivers
+            float lv = fireVein_[i] * (1.f - s) * (1.f - s3) * (1.f - s2) * (1.f / 255.f);
+            float cv = waterVein_[i] * (s * (1.f - s3) + s3 * 1.25f) * (1.f - s2) * (1.f - smooth(0.2f, 0.6f, bm)) * (1.f / 255.f);
             glowPixF_[i] = pack(int(255 * lv), int(120 * lv), int(36 * lv));
             glowPixW_[i] = pack(int(40 * cv), int(95 * cv), int(165 * cv));
         }
@@ -172,6 +222,13 @@ void Renderer::rebuildMinimap(const Game& g) {
             const int nx = tx + ((x & 1) ? 1 : -1), ny = ty + ((y & 1) ? 1 : -1);
             bool edge = (nx >= 0 && nx < GRID && g.regionOf[cellAt(nx, ty)] != g.regionOf[c]) ||
                         (ny >= 0 && ny < GRID && g.regionOf[cellAt(tx, ny)] != g.regionOf[c]);
+            switch (static_cast<Terrain>(g.terrain[c])) {
+            case Terrain::River:    r = 70;  gg = 170; b = 235; break;
+            case Terrain::Ford:     r = 150; gg = 205; b = 220; break;
+            case Terrain::Bridge:   r = 190; gg = 150; b = 90;  break;
+            case Terrain::Mountain: r = r * 0.35f + 92; gg = gg * 0.35f + 92; b = b * 0.35f + 100; break;
+            default: break;
+            }
             if (edge) { r *= 0.45f; gg *= 0.45f; b *= 0.45f; }
             miniPixels_[y * MINI + x] = pack(int(r), int(gg), int(b));
         }
@@ -260,6 +317,8 @@ void Renderer::drawWorld(const Game& g, const HudState& hud, double t) {
     drawDecals(t);
     drawOrdersMarkers(g, hud, t);
     for (const Region& r : g.regions) drawCastle(g, r, hud, t);
+    selFlag_ = hud.squad.empty() ? nullptr : &hud.squad;
+    drawSelection(g, hud, t);
     drawCorpses(t);
 
     sorted_.clear();
@@ -279,6 +338,8 @@ void Renderer::drawWorld(const Game& g, const HudState& hud, double t) {
             drawProjectile(p);
             addLight(p.pos, p.type == UnitType::Archer ? 22.f : 38.f, p.team == Empire::Fire ? col(255, 150, 50, 150) : col(110, 190, 255, 150), 1.f);
         }
+
+    selFlag_ = nullptr;
 
     // night tint and dynamic lights, then everything that glows by itself
     applyLighting(g, t);
@@ -378,6 +439,7 @@ void Renderer::drawTerrain(const Game& g, double t) {
             }
             if (g.flash[c] > 0.01f) rect(x, y, T, T, col(255, 255, 255, int(150 * g.flash[c])));
         }
+    if (cam.zoom > 0.3f) drawFeatures(g, x0, y0, x1, y1, t);
     if (cam.zoom > 0.55f && set_.quality > 0) drawDecor(g, x0, y0, x1, y1, t);
 }
 
@@ -394,7 +456,7 @@ void Renderer::drawDecor(const Game& g, int x0, int y0, int x1, int y1, double t
             bool nearCastle = false;
             for (const Region& r : g.regions)
                 if (std::abs(x + T / 2 - r.pos.x) < r.radius + 26 && std::abs(y + T / 2 - r.pos.y) < r.radius + 26) { nearCastle = true; break; }
-            if (nearCastle) continue;
+            if (nearCastle || g.terrain[c] != uint8_t(Terrain::Plain)) continue;
             const bool fire = g.owner[c] == idx(Empire::Fire);
             const uint32_t pick = (h >> 12) % 64;
             const float ox = x + 4 + float((h >> 20) % 12), oy = y + 6 + float((h >> 24) % 10);
@@ -502,6 +564,20 @@ void Renderer::drawCastle(const Game& g, const Region& r, const HudState& hud, d
     circle(p.x, p.y, S * 1.8f, withAlpha(th.glow, 20));
     setAdditive(false);
     rect(p.x - S + 5, p.y - S + 8, 2 * S, 2 * S, col(0, 0, 0, 85));
+    drawTraitProp(r, t);
+    if (r.trait == Trait::Fortress) {   // an extra outer wall with spikes
+        const float R = S + 13.f;
+        rect(p.x - R + 3, p.y - R + 5, 2 * R, 2 * R, col(0, 0, 0, 55));
+        rectOutline(p.x - R, p.y - R, 2 * R, 2 * R, stoneDk, 6.f);
+        rectOutline(p.x - R + 1, p.y - R + 1, 2 * R - 2, 2 * R - 2, stone, 3.f);
+        for (int k = 0; k <= 8; ++k) {
+            float f = -R + 2 * R * k / 8.f;
+            tri({p.x + f - 2.5f, p.y - R}, {p.x + f + 2.5f, p.y - R}, {p.x + f, p.y - R - 6}, stoneLt);
+            tri({p.x + f - 2.5f, p.y + R}, {p.x + f + 2.5f, p.y + R}, {p.x + f, p.y + R + 5}, stoneDk);
+            tri({p.x - R, p.y + f - 2.5f}, {p.x - R, p.y + f + 2.5f}, {p.x - R - 6, p.y + f}, stoneLt);
+            tri({p.x + R, p.y + f - 2.5f}, {p.x + R, p.y + f + 2.5f}, {p.x + R + 6, p.y + f}, stoneDk);
+        }
+    }
 
     // courtyard and walls
     rect(p.x - S, p.y - S, 2 * S, 2 * S, stoneDk);
@@ -661,6 +737,12 @@ void Renderer::drawCastle(const Game& g, const Region& r, const HudState& hud, d
         std::string name = r.name;
         for (auto& ch : name) ch = char(std::toupper(ch));
         worldLabel(p, name, 2, mix(th.accent, th.glow, 0.5f), labelY);
+        if (r.trait != Trait::None) {        // specialty badge beside the name
+            const float px = std::max(1.f, std::floor(2 * ui_ + 0.25f));
+            const float half = (float(name.size()) * 6.f - 1.f) * px * 0.5f;
+            const float k = 1.f / cam.zoom;
+            drawIcon(traitIcon(r.trait), p.x - (half + 11.f * ui_) * k, p.y + (labelY + 4.f * px) * k, 15.f * ui_ * k, traitColor(r.trait));
+        }
         if (r.lock > 0) worldLabel(p, fmt("OCCUPIED %.0fS", r.lock), 2, col(255, 120, 100), (S + 40) * cam.zoom);
     }
 }
@@ -874,6 +956,229 @@ void Renderer::drawEffects(const Game& g, double t) {
     }
     setAdditive(false);
     (void)g;
+}
+
+// ============================================== geography, props, selection ==
+
+void Renderer::ellipseOutline(float x, float y, float rx, float ry, float thick, SDL_Color c) {
+    const int seg = std::clamp(int(std::max(rx, ry) * scaleNow() * 0.8f) + 12, 14, 48);
+    Vec2 prevO{x + rx + thick * 0.5f, y}, prevI{x + rx - thick * 0.5f, y};
+    for (int i = 1; i <= seg; ++i) {
+        float a = i * 2.f * PI / seg, ca = std::cos(a), sa = std::sin(a);
+        Vec2 o{x + ca * (rx + thick * 0.5f), y + sa * (ry + thick * 0.5f)}, in{x + ca * (rx - thick * 0.5f), y + sa * (ry - thick * 0.5f)};
+        quad(prevI, prevO, o, in, c);
+        prevO = o; prevI = in;
+    }
+}
+
+// Mountains, bridges, fords and river currents. Drawn row by row so lower peaks overlap higher ones.
+void Renderer::drawFeatures(const Game& g, int x0, int y0, int x1, int y1, double t) {
+    const float T = float(TILE);
+    auto isMtn = [&](int x, int y) { return x >= 0 && y >= 0 && x < GRID && y < GRID && g.terrain[cellAt(x, y)] == uint8_t(Terrain::Mountain); };
+    for (int ty = std::max(0, y0 - 1); ty <= std::min(GRID - 1, y1 + 2); ++ty)
+        for (int tx = x0; tx <= x1; ++tx) {
+            const int c = cellAt(tx, ty);
+            const Terrain tt = static_cast<Terrain>(g.terrain[c]);
+            if (tt == Terrain::Plain) continue;
+            const uint32_t h = hash32(uint32_t(c) * 2246822519u + 99u);
+            const float x = tx * T, y = ty * T;
+
+            if (tt == Terrain::Mountain) {
+                int nb = 0;
+                for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) if ((dx || dy) && isMtn(tx + dx, ty + dy)) ++nb;
+                const int peaks = (h & 3) == 0 && nb >= 5 ? 2 : 1;
+                for (int k = 0; k < peaks; ++k) {
+                    const uint32_t hh = hash32(h + uint32_t(k) * 7919u);
+                    float sz = 9.f + float(hh % 6) + (nb >= 6 ? 3.f : 0.f) - float(k) * 3.f;
+                    float px = x + 4.f + float((hh >> 8) % 12) + (k ? 8.f : 0.f), base = y + 13.f + float((hh >> 12) % 6) + (k ? -3.f : 0.f);
+                    const float H = sz * 1.55f;
+                    Vec2 apex{px, base - H}, bl{px - sz, base}, br{px + sz, base}, mid{px + sz * 0.12f, base + sz * 0.3f};
+                    ellipse(px + 2.f, base + 2.f, sz * 1.15f, sz * 0.38f, col(0, 0, 0, 70));
+                    tri(apex, bl, mid, col(84, 80, 92));
+                    tri(apex, mid, br, col(138, 134, 148));
+                    line(apex, mid, 1.f, col(210, 206, 220, 120));
+                    if (sz >= 11.f) {      // snow cap
+                        Vec2 a1{px - sz * 0.40f, base - H * 0.62f}, a2{px + sz * 0.40f, base - H * 0.60f}, a3{px + sz * 0.02f, base - H * 0.66f};
+                        tri(apex, a1, a3, col(206, 216, 234));
+                        tri(apex, a3, a2, col(244, 248, 255));
+                    }
+                }
+            } else if (tt == Terrain::Bridge) {
+                const bool vertical = g.terrainDir[c] == 1;        // planks run north-south
+                const float bx = vertical ? x + 2.5f : x - 1.f, by = vertical ? y - 1.f : y + 2.5f;
+                const float bw = vertical ? T - 5.f : T + 2.f, bh = vertical ? T + 2.f : T - 5.f;
+                rect(bx + 1.5f, by + 2.f, bw, bh, col(0, 0, 0, 70));
+                rect(bx, by, bw, bh, col(152, 110, 66));
+                for (int k = 0; k < 6; ++k) {
+                    if (vertical) rect(bx, by + 1.f + k * (bh / 6.f), bw, 1.1f, col(96, 66, 38, 190));
+                    else rect(bx + 1.f + k * (bw / 6.f), by, 1.1f, bh, col(96, 66, 38, 190));
+                }
+                SDL_Color rail = col(72, 48, 30);
+                if (vertical) { rect(bx - 1.5f, by, 2.2f, bh, rail); rect(bx + bw - 0.7f, by, 2.2f, bh, rail); }
+                else { rect(bx, by - 1.5f, bw, 2.2f, rail); rect(bx, by + bh - 0.7f, bw, 2.2f, rail); }
+            } else if (tt == Terrain::Ford) {
+                for (int k = 0; k < 3; ++k) {
+                    const uint32_t hh = hash32(h + uint32_t(k) * 31u);
+                    float sx = x + 3.f + float(hh % 14), sy = y + 3.f + float((hh >> 6) % 14);
+                    circleOutline(sx, sy, 4.6f + std::sin(float(t) * 2 + k) * 0.5f, 0.9f, col(230, 246, 255, 70));
+                    circle(sx + 0.6f, sy + 0.9f, 3.2f, col(0, 0, 0, 60));
+                    circle(sx, sy, 3.1f, col(122, 120, 128));
+                    circle(sx - 0.7f, sy - 0.8f, 1.7f, col(176, 174, 182));
+                }
+            } else if (tt == Terrain::River && (h & 3) == 0 && set_.quality > 0) {
+                float ph = std::fmod(float(t) * 9.f + float(h & 15), T);
+                float yy = y + 4.f + float((h >> 4) % 11);
+                line({x + ph - 5.f, yy}, {x + ph, yy}, 1.1f, col(225, 244, 255, 70));
+                line({x + std::fmod(ph + 9.f, T) - 4.f, yy + 5.f}, {x + std::fmod(ph + 9.f, T), yy + 5.f}, 1.f, col(225, 244, 255, 50));
+            }
+        }
+}
+
+// A small scene beside each specialised castle, so a region's trait can be read at a glance.
+void Renderer::drawTraitProp(const Region& r, double t) {
+    if (r.trait == Trait::None || r.trait == Trait::Fortress) return;
+    const float S = r.radius;
+    const Theme& th = theme(r.owner);
+    const float ax = r.pos.x + S + 42.f, ay = r.pos.y + S * 0.25f;
+    const float tm = float(t);
+    switch (r.trait) {
+    case Trait::GoldMine: {
+        ellipse(ax + 2.f, ay + 8.f, 24.f, 9.f, col(0, 0, 0, 70));
+        circle(ax, ay, 17.f, col(86, 68, 52));
+        circle(ax - 3.f, ay - 3.f, 11.f, col(116, 94, 72));
+        circle(ax, ay + 5.f, 7.f, col(22, 14, 10));                           // mine entrance
+        rect(ax - 7.f, ay - 2.f, 2.f, 12.f, col(120, 84, 48)); rect(ax + 5.f, ay - 2.f, 2.f, 12.f, col(120, 84, 48));
+        rect(ax - 8.f, ay - 3.f, 16.f, 2.5f, col(140, 98, 56));
+        for (int k = 0; k < 5; ++k) {                                         // gold pile
+            float gx = ax + 15.f + (k % 3) * 4.f - (k / 3) * 2.f, gy = ay + 9.f - (k / 3) * 4.f;
+            circle(gx, gy, 3.6f, col(255, 205, 60)); circle(gx - 0.8f, gy - 0.9f, 1.7f, col(255, 244, 170));
+        }
+        setAdditive(true);
+        for (int k = 0; k < 3; ++k) {
+            float a = 0.5f + 0.5f * std::sin(tm * 3.f + k * 2.1f);
+            glowDisc(ax + 10.f + k * 5.f, ay + 4.f - k * 3.f, 7.f * a, col(255, 224, 120, int(190 * a)));
+        }
+        setAdditive(false);
+        addLight({ax + 14.f, ay + 6.f}, 34.f, col(255, 205, 80, 120), 1.f);
+        break;
+    }
+    case Trait::Barracks: {
+        const SDL_Color canvas = mix(th.body, col(235, 225, 205), 0.55f);
+        for (int k = 0; k < 2; ++k) {
+            float tx = ax - 12.f + k * 22.f, ty = ay + 8.f;
+            ellipse(tx + 2.f, ty + 3.f, 14.f, 4.f, col(0, 0, 0, 70));
+            tri({tx - 12.f, ty}, {tx + 12.f, ty}, {tx, ty - 20.f}, canvas);
+            tri({tx, ty}, {tx + 12.f, ty}, {tx, ty - 20.f}, mix(canvas, col(0, 0, 0), 0.25f));
+            tri({tx - 3.5f, ty}, {tx + 3.5f, ty}, {tx, ty - 9.f}, col(30, 20, 18));
+            line({tx, ty - 20.f}, {tx, ty - 28.f}, 1.2f, col(220, 220, 225));
+            float w = std::sin(tm * 5.f + k) * 1.5f;
+            tri({tx, ty - 28.f}, {tx + 8.f, ty - 25.f + w}, {tx, ty - 22.f}, th.body);
+        }
+        for (int k = 0; k < 4; ++k) line({ax - 24.f + k * 3.5f, ay + 16.f}, {ax - 22.f + k * 3.5f, ay + 5.f}, 1.2f, col(200, 205, 215));   // weapon rack
+        line({ax - 26.f, ay + 14.f}, {ax - 10.f, ay + 14.f}, 1.6f, col(110, 76, 44));
+        break;
+    }
+    case Trait::Shrine: {
+        const SDL_Color glow = col(180, 140, 255);
+        ellipse(ax, ay + 6.f, 28.f, 12.f, col(0, 0, 0, 60));
+        ellipseOutline(ax, ay + 4.f, 24.f, 10.f, 2.2f, withAlpha(glow, 200));
+        for (int k = 0; k < 4; ++k) {
+            float a = k * PI / 2 + 0.78f;
+            float px = ax + std::cos(a) * 21.f, py = ay + 4.f + std::sin(a) * 9.f;
+            rect(px - 2.f, py - 12.f, 4.f, 13.f, col(150, 148, 166));
+            rect(px - 3.f, py - 13.f, 6.f, 2.f, col(196, 194, 210));
+        }
+        float bob = std::sin(tm * 2.f) * 2.f;
+        setAdditive(true);
+        rectGrad(ax - 5.f, ay - 44.f, 10.f, 46.f, withAlpha(glow, 0), withAlpha(glow, 110 + 40 * std::sin(tm * 3.f)));   // light beam
+        glowDisc(ax, ay - 14.f + bob, 18.f, withAlpha(glow, 170));
+        setAdditive(false);
+        tri({ax - 4.f, ay - 14.f + bob}, {ax + 4.f, ay - 14.f + bob}, {ax, ay - 25.f + bob}, col(230, 214, 255));
+        tri({ax - 4.f, ay - 14.f + bob}, {ax + 4.f, ay - 14.f + bob}, {ax, ay - 3.f + bob}, col(170, 130, 240));
+        addLight({ax, ay - 12.f}, 56.f, col(190, 150, 255, 170), 1.f);
+        break;
+    }
+    case Trait::Forge: {
+        ellipse(ax + 2.f, ay + 12.f, 26.f, 7.f, col(0, 0, 0, 70));
+        rect(ax - 18.f, ay - 6.f, 26.f, 18.f, col(70, 58, 56));
+        rect(ax - 18.f, ay - 6.f, 26.f, 3.f, col(110, 94, 90));
+        tri({ax - 21.f, ay - 6.f}, {ax + 11.f, ay - 6.f}, {ax - 5.f, ay - 18.f}, col(120, 52, 36));
+        rect(ax + 2.f, ay - 22.f, 5.f, 12.f, col(60, 50, 50));                 // chimney
+        float f = 0.7f + 0.3f * std::sin(tm * 9.f + r.pos.x);
+        rect(ax - 12.f, ay + 1.f, 11.f, 11.f, col(24, 14, 12));
+        setAdditive(true);
+        rect(ax - 11.f, ay + 3.f, 9.f, 9.f, col(255, int(150 * f), 40, 220));
+        glowDisc(ax - 6.f, ay + 8.f, 22.f, col(255, 120, 40, int(130 * f)));
+        setAdditive(false);
+        quad({ax + 12.f, ay + 8.f}, {ax + 22.f, ay + 8.f}, {ax + 20.f, ay + 12.f}, {ax + 14.f, ay + 12.f}, col(36, 34, 40));   // anvil
+        rect(ax + 14.f, ay + 12.f, 6.f, 3.f, col(60, 44, 34));
+        addLight({ax - 6.f, ay + 6.f}, 44.f, col(255, 130, 50, 190), f);
+        if (set_.quality > 0 && rnd() < 0.03f) spawnMote(2, {ax + 4.5f, ay - 24.f}, t);
+        break;
+    }
+    case Trait::Harbor: {
+        ellipse(ax, ay + 6.f, 31.f, 15.f, col(120, 100, 70));
+        ellipse(ax, ay + 6.f, 28.f, 12.f, col(34, 110, 180));
+        float bob = std::sin(tm * 1.7f) * 1.5f;
+        quad({ax - 14.f, ay + 3.f + bob}, {ax + 14.f, ay + 3.f + bob}, {ax + 9.f, ay + 11.f + bob}, {ax - 9.f, ay + 11.f + bob}, col(120, 78, 44));
+        rect(ax - 14.f, ay + 3.f + bob, 28.f, 2.f, col(160, 112, 66));
+        line({ax, ay + 3.f + bob}, {ax, ay - 20.f + bob}, 1.6f, col(86, 60, 36));
+        tri({ax + 1.f, ay - 19.f + bob}, {ax + 14.f, ay - 2.f + bob}, {ax + 1.f, ay - 2.f + bob}, col(246, 244, 236));
+        tri({ax - 1.f, ay - 15.f + bob}, {ax - 10.f, ay - 3.f + bob}, {ax - 1.f, ay - 3.f + bob}, col(220, 218, 210));
+        float w = std::sin(tm * 5.f) * 1.2f;
+        tri({ax, ay - 20.f + bob}, {ax + 7.f, ay - 18.f + w + bob}, {ax, ay - 16.f + bob}, th.body);
+        circleOutline(ax, ay + 6.f, 22.f + std::fmod(tm * 6.f, 6.f), 0.9f, col(220, 244, 255, 70));
+        break;
+    }
+    default: break;
+    }
+}
+
+void Renderer::drawSelection(const Game& g, const HudState& hud, double t) {
+    // rings under selected units, plus a faint line to wherever each is heading
+    int shown = 0;
+    for (int id : hud.squad) {
+        const Unit* u = g.getUnit(id);
+        if (!u || !vis(u->pos, 24)) continue;
+        const float r = u->radius();
+        const float pulse = 0.5f + 0.5f * std::sin(float(t) * 5.f + float(id));
+        ellipse(u->pos.x, u->pos.y + r * 0.72f, r * 1.2f, r * 0.46f, col(90, 255, 130, 40));
+        ellipseOutline(u->pos.x, u->pos.y + r * 0.72f, r * 1.25f, r * 0.5f, 1.5f, col(130, 255, 160, int(190 + 50 * pulse)));
+        if (shown++ < 40 && cam.zoom > 0.4f) {
+            Vec2 to{-1, -1};
+            SDL_Color lc = col(120, 255, 150, 90);
+            if (u->cmd == Cmd::Move || u->cmd == Cmd::AttackMove) { to = u->cmdPos; if (u->cmd == Cmd::AttackMove) lc = col(255, 190, 90, 100); }
+            else if (u->cmd == Cmd::Attack) { if (const Unit* tg = g.getUnit(u->cmdTarget)) { to = tg->pos; lc = col(255, 100, 90, 110); } }
+            else if (u->cmd == Cmd::Siege && u->cmdTarget >= 0) { to = g.regions[u->cmdTarget].pos; lc = col(255, 100, 90, 110); }
+            if (to.x >= 0) dashedLine(u->pos, to, 1.0f, 5.f, lc);
+        }
+    }
+
+    // command markers
+    setAdditive(true);
+    for (size_t i = 0; i < markers_.size();) {
+        const Marker& m = markers_[i];
+        float age = float(t - m.born);
+        if (age > 0.9f) { markers_.erase(markers_.begin() + long(i)); continue; }
+        ++i;
+        float k = age / 0.9f, a = 1.f - k;
+        SDL_Color c = m.kind == 0 ? col(110, 255, 150) : m.kind == 1 ? col(255, 190, 80) : col(255, 90, 80);
+        float R = m.kind == 2 ? 26.f - 14.f * k : 6.f + 20.f * k;
+        circleOutline(m.pos.x, m.pos.y, R, 2.2f, withAlpha(c, 230 * a));
+        if (m.kind == 2) for (int q = 0; q < 4; ++q) { Vec2 d = polar(q * PI / 2 + PI / 4, 1.f); line(m.pos + d * (R - 6), m.pos + d * (R + 5), 2.2f, withAlpha(c, 230 * a)); }
+        else glowDisc(m.pos.x, m.pos.y, 16.f * a + 4.f, withAlpha(c, 110 * a));
+    }
+    setAdditive(false);
+}
+
+void Renderer::markCommand(Vec2 p, int kind, double t) {
+    if (markers_.size() > 24) markers_.erase(markers_.begin());
+    markers_.push_back({p, kind, t});
+}
+
+void Renderer::notify(const std::string& text, Empire team) {
+    toasts_.push_back({text, team, -1, {-1, -1}, now_});
+    while (toasts_.size() > 4) toasts_.erase(toasts_.begin());
 }
 
 } // namespace ew
