@@ -1,0 +1,127 @@
+# Empire Wars
+
+A single-player 2D real-time strategy game in C++17 and SDL2. You command the **Fire Empire** (red) or the **Water Empire** (blue). The computer commands the other one.
+
+The world is split into **12 regions**. Each region has a castle and a **Lord** who rules it. Each empire also has an **Emperor** in its capital, the biggest castle. At the start each empire owns exactly 6 regions, exactly 50% of the land, scattered at random. You win by either:
+
+* **killing the enemy Emperor**, or
+* **owning 100% of the tiles**.
+
+If your own Emperor dies, you lose.
+
+**Kill a region's Lord and the whole region falls to the other side.**
+
+## Build and run
+
+Requires a C++17 compiler, CMake 3.16+ and SDL2 development files (`sudo apt install libsdl2-dev` on Ubuntu). No other libraries are needed. The font and all graphics are generated in code.
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/EmpireWars
+```
+
+Press `F` or `F11` for fullscreen. The map and HUD resize to any window size. Sound uses SDL's audio output; if no audio device is found the game simply runs silent.
+
+## How to play
+
+Gold comes from the tiles you control and goes into one shared treasury. Spend it on units at any of your castles. Each castle has its own training queue (up to 5 units), its own stance and its own rally point. Units follow the orders of the castle they came from.
+
+* The **Emperor's castle** trains all units, two at a time, and is the only place that can build Titans.
+* **Lord castles** train Flame Blades/Archers/Mages one at a time.
+* Units fighting next to their own castle take less damage (25% in a Lord castle, 35% in the capital), as long as their empire still holds at least half of the region's tiles.
+* Standing on enemy tiles slowly converts them, which steals that income and weakens the region. Only killing the Lord flips the whole region.
+* A fallen Lord is replaced by the conqueror's weak governor (60% health). The conquered castle cannot recruit for 12 seconds and its old garrison joins the loser's capital army.
+
+### Controls
+
+| Input | Action |
+|---|---|
+| Left-click a castle, `Tab` / `Shift+Tab` | Select one of your castles (recruiting and orders apply to it) |
+| `1` `2` `3` `4` or click | Train a unit at the selected castle |
+| `Q` Capture | The castle's army raids the nearest enemy tiles |
+| `W` Assault | The castle's army attacks an enemy castle (nearest by default) |
+| `E` Defend | The castle's army guards its castle |
+| `Shift` + `Q` `W` `E` | Same order for all your castles |
+| Right-click an enemy castle | Assault that castle |
+| Right-click the ground | Rally point for the selected castle (`Shift`: all castles) |
+| `Space` | Emperor power (30 s cooldown) |
+| Arrow keys, drag with the left or middle mouse button, screen edge (fullscreen) | Move the camera |
+| Mouse wheel, `PageUp` / `PageDown` | Zoom |
+| Click or drag on the minimap | Jump the camera. Right-click it to send the army there |
+| `C` / `Home` | Centre on the selected castle / the capital |
+| `P` | Pause |
+| `Esc` | Pause menu (Resume, Settings, Quit to menu) |
+| `M` | Mute / unmute all sound |
+| Click an alert banner or an entry in the event list | Jump the camera to where it happened |
+| `+` / `-` | Game speed x1, x2, x4 |
+| `F` / `F11` / `Alt+Enter` | Fullscreen |
+
+Menu: arrow keys or `1`/`2` choose the empire, up/down changes difficulty, `Enter` starts. You can also click.
+
+## Graphics and sound
+
+Everything is generated in code. There are no image or sound files.
+
+* **Units** are small animated characters with walking, weapon swings, death animations and scorch or wet marks where they fall. They simplify when the camera is far away.
+* **Terrain** has ash plains, obsidian and lava veins on Fire land, and shallows, deep water and ice on Water land, with glowing frontier lines, drifting cloud shadows, scenery, and floating embers or bubbles.
+* **Lighting**: a slow day/night cycle (7 minutes) tints the world while torches, windows, fireballs and mages light their surroundings.
+* **Castles** show damage (cracked walls, burning towers) when their Lord is hurt, and lower and raise a banner in the new colours when a region is captured.
+* **Effects**: Inferno and Tidal Surge shock waves, Titan slams, screen shake on big impacts, a short cinematic when an Emperor falls.
+* **Sound**: 29 synthesised effects (positional, so they pan and fade with the camera), ambience that follows the ground under the camera, and adaptive music with separate themes for Fire, Water and the menu. The music grows from calm to a full battle score as fighting intensifies and ducks under big events.
+* **UI**: icons, alert banners, a clickable event list, a pause menu and a settings screen. The main menu shows a live computer-vs-computer battle.
+
+Settings (`Esc` in game, or the Settings button in the menu) are saved to `~/.config/EmpireWars/settings.ini`: master, effects, music and ambience volume, screen shake, floating damage numbers, day/night cycle and graphics quality (low, medium, high).
+
+## The two empires
+
+| | Fire Empire | Water Empire |
+|---|---|---|
+| Style | High damage, burning, fragile | Tough, slowing, healing |
+| Melee | Flame Blade (50g, 3s) | Tide Guard (50g, 3s) |
+| Ranged | Ember Archer (70g, 4s), flaming arrows | Frost Archer (70g, 4s), slows targets |
+| Magic | Pyromancer (120g, 6s), area fireball | Tide Priest (110g, 6s), heals allies |
+| Heavy | Magma Titan (220g, 10s), ground slam | Kraken Guard (220g, 10s), slowing sweep |
+| Emperor | 1400 HP, strong ranged attack | 1700 HP, regenerates |
+| Lord | 720 HP, strong ranged attack | 740 HP, slowing attack |
+| Emperor power | **Inferno**: 90 damage and burning to all enemies nearby | **Tidal Surge**: damages and slows enemies, heals your army |
+
+Burning deals 4 damage per second. Slowed units move at 55% speed. Each empire can field up to 90 units, counting those in training.
+
+## Difficulty
+
+The AI always plays by the same rules. Difficulty changes its reaction speed, how readily it attacks, and its income (Easy 0.8x, Normal 1x, Hard 1.25x). The AI picks the castle that recruits each unit, chooses an enemy castle to campaign against, and defends castles that come under threat.
+
+## Command line
+
+```
+./build/EmpireWars --empire water --difficulty hard   # skip the menu
+./build/EmpireWars --fullscreen                        # start in fullscreen
+./build/EmpireWars --autoplay                          # watch AI vs AI
+./build/EmpireWars --simulate 200                      # headless balance test
+./build/EmpireWars --simulate 20 --verbose --seed 100
+./build/EmpireWars --selftest                          # drive the input handlers and mixer with synthetic events
+./build/EmpireWars --export-audio out/                 # write every sound and music loop as WAV, with level statistics
+./build/EmpireWars --no-audio                          # run without sound
+SDL_VIDEODRIVER=dummy ./build/EmpireWars --screenshot shot.bmp --at 120 --seed 7 --size 1920x1080 --zoom 0
+```
+
+`--screenshot` also accepts `--zoom Z` (0 shows the whole world), `--focus REGION`, `--cast` (both Emperors use their power) and `--overlay pause|settings`. `EW_FPS=1` prints the frame rate and `EW_SPEED=4` starts the game at 4x speed. Test and screenshot modes never read or write your settings file.
+
+## Balance
+
+`--simulate` runs AI-vs-AI games without graphics. Over 480 Normal games at a 30 Hz step the empires were even (Fire 231 wins, Water 248). At the real 60 Hz step, 240 games gave Fire 106 and Water 133. Nearly every game ends with an Emperor kill, averaging 6 to 7 minutes. An AI that reaches its unit cap attacks instead of waiting, which removed a stalemate that stopped about 6% of games.
+
+## Source layout
+
+* `src/Config.hpp`: constants, unit stat table, math helpers
+* `src/Game.*`: the simulation (regions, castles, Lords, units, combat, capture, economy, win conditions). It has no SDL dependency and reports what happens through an event list that the audio and visual code read.
+* `src/AI.*`: the computer opponent
+* `src/Settings.*`: saved user settings
+* `src/Audio.*`: sound synthesis, mixer, ambience and the adaptive music sequencer
+* `src/Renderer.*`: camera, drawing primitives, blending and reactions to game events
+* `src/RenderWorld.cpp`: terrain, castles, decals, lighting and effects
+* `src/RenderUnits.cpp`: unit art and projectiles
+* `src/RenderUI.cpp`: HUD, minimap, menus, settings and pause screens
+* `src/FontData.hpp`: the built-in pixel font
+* `src/main.cpp`: window, input, game loop and command-line modes
