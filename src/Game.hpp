@@ -74,6 +74,11 @@ struct Ring     { Vec2 pos; float radius, maxRadius, life, maxLife; RGB c; };
 struct Beam     { Vec2 a, b; float life, maxLife; RGB c; float width; };
 struct Ping     { Vec2 pos; float life, maxLife; Empire team; };
 
+// Cosmetic geography: the shapes that were stamped into the terrain grid, kept so the renderer can
+// draw rivers and ridges as smooth forms. Reading them never affects the simulation.
+struct GeoPoint { Vec2 p; float r; };
+struct Crossing { Vec2 pos; Vec2 flow; bool bridge; };
+
 struct LogEntry { std::string text; Empire team; float time; Vec2 pos{-1, -1}; int region = -1; };
 
 // Everything the audio and visual layers may want to react to. Emitted only when
@@ -182,6 +187,9 @@ public:
     std::array<uint8_t, CELLS> terrain{};        // Terrain per tile (fixed geography)
     std::array<uint8_t, CELLS> terrainDir{};     // bridges: 1 = planks run north-south, 0 = east-west
     int traitCount[2][NUM_TRAITS] = {};          // traits each empire currently benefits from
+    std::vector<std::vector<GeoPoint>> rivers;   // river centre lines (point, radius), in pixels
+    std::vector<std::vector<GeoPoint>> ridges;   // continuous mountain stretches; a pass starts a new stretch
+    std::vector<Crossing> crossings;             // fords and bridges
     std::array<float, CELLS>   progress{};       // capture progress 0..1
     std::array<float, CELLS>   flash{};          // flip flash (visual)
     std::array<int, CELLS>     claim{};          // unit id heading for this tile

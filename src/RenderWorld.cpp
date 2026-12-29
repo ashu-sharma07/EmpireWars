@@ -7,7 +7,7 @@ namespace ew {
 using namespace rd;
 
 namespace {
-constexpr int TEXEL = 5;                 // terrain texture resolution: texels per tile
+constexpr int TEXEL = 4;                 // terrain texture resolution: texels per tile
 constexpr int TS = GRID * TEXEL;
 constexpr int MINI = GRID * 2;           // minimap texture resolution
 constexpr int CLOUD = 128;
@@ -16,93 +16,34 @@ constexpr float DAY_LENGTH = 420.f;      // seconds for a full day/night cycle
 
 // ============================================================ terrain =====
 
-// Static, procedurally generated ground for both empires, including biomes (ash plains and
-// obsidian for Fire; shallows, deep water and ice for Water). Glowing veins are kept in separate
-// 8-bit layers so they can be animated.
+// Two calm ground textures: soft large-scale variation only. All the sharp information (borders,
+// rivers, mountains) is drawn as vector shapes on top, so it stays crisp at any zoom.
 void Renderer::buildBaseTerrain() {
     fireBase_.resize(TS * TS);
     waterBase_.resize(TS * TS);
-    fireVein_.resize(TS * TS);
-    waterVein_.resize(TS * TS);
-    rockBase_.resize(TS * TS);
-    riverBase_.resize(TS * TS);
     for (int y = 0; y < TS; ++y) {
         for (int x = 0; x < TS; ++x) {
             const float u = (x + 0.5f) / TEXEL, v = (y + 0.5f) / TEXEL;   // tile units
-            const float sp = (hashf(x, y, 5) - 0.5f);
             const int i = y * TS + x;
-
-            // --- Fire: volcanic rock, ash plains and obsidian, with lava cracks ---
+            const float grain = (hashf(x, y, 5) - 0.5f) * 3.f;
+            const float big = fbm(u * 0.11f, v * 0.11f, 1, 3) - 0.5f;          // continent-sized light and dark areas
+            const float mid = fbm(u * 0.45f + 5.f, v * 0.45f - 3.f, 7, 2) - 0.5f;
+            const float patch = fbm(u * 0.16f - 9.f, v * 0.16f + 4.f, 13, 2);   // slow patches (ash / shallows)
+            // --- Fire land: dry clay with darker ash patches ---
             {
-                float n = fbm(u * 0.30f, v * 0.30f, 1, 4);
-                float m = fbm(u * 1.5f, v * 1.5f, 7, 3);
-                float biome = fbm(u * 0.10f + 7.f, v * 0.10f - 3.f, 3, 3);
-                float r = 88 + n * 62 + (m - 0.5f) * 34 + sp * 10;
-                float g = 26 + n * 22 + (m - 0.5f) * 12 + sp * 4;
-                float b = 20 + n * 10 + (m - 0.5f) * 8;
-                float ash = smooth(0.58f, 0.70f, biome), obs = smooth(0.40f, 0.28f, biome);
-                r = r * (1 - ash) + (118 + n * 30 + (m - 0.5f) * 26 + sp * 8) * ash;
-                g = g * (1 - ash) + (84 + n * 22 + (m - 0.5f) * 18 + sp * 6) * ash;
-                b = b * (1 - ash) + (72 + n * 16 + (m - 0.5f) * 14) * ash;
-                r = r * (1 - obs) + (38 + (m - 0.5f) * 22 + n * 14) * obs;
-                g = g * (1 - obs) + (26 + (m - 0.5f) * 14) * obs;
-                b = b * (1 - obs) + (40 + (m - 0.5f) * 26 + n * 24) * obs;
-                float rr = fbm(u * 0.45f + 3.f, v * 0.45f - 2.f, 11, 3);
-                float ridge = 1.f - std::abs(2.f * rr - 1.f);
-                float vein = 0;
-                if (ridge > 0.955f) vein = (ridge - 0.955f) / 0.045f * (1.f - 0.65f * ash);
-                else if (ridge > 0.925f) {
-                    float k = (ridge - 0.925f) / 0.03f;      // dark rim around the crack
-                    r -= 34 * k; g -= 12 * k; b -= 6 * k;
-                }
-                fireBase_[i] = pack(int(r + 60 * vein), int(g + 20 * vein), int(b));
-                fireVein_[i] = uint8_t(std::clamp(vein, 0.f, 1.f) * 255.f);
+                float ash = smooth(0.55f, 0.72f, patch);
+                float k = big * 20.f + mid * 9.f + grain - ash * 14.f;
+                fireBase_[i] = pack(int(pal::FIRE_GROUND[0] + k * 1.0f - ash * 6.f), int(pal::FIRE_GROUND[1] + k * 0.85f - ash * 4.f), int(pal::FIRE_GROUND[2] + k * 0.75f));
             }
-            // --- Water: deep sea, shallows and ice floes, with caustic veins ---
+            // --- Water land: deep slate with lighter shallows ---
             {
-                float n = fbm(u * 0.28f, v * 0.28f, 21, 4);
-                float m = fbm(u * 1.8f, v * 1.8f, 27, 3);
-                float biome = fbm(u * 0.09f - 4.f, v * 0.09f + 9.f, 33, 3);
-                float r = 20 + n * 20 + (m - 0.5f) * 12 + sp * 4;
-                float g = 66 + n * 38 + (m - 0.5f) * 18 + sp * 6;
-                float b = 142 + n * 38 + (m - 0.5f) * 18 + sp * 6;
-                float shallow = smooth(0.60f, 0.72f, biome), deep = smooth(0.36f, 0.24f, biome);
-                r = r * (1 - shallow) + (44 + n * 24 + (m - 0.5f) * 14) * shallow;
-                g = g * (1 - shallow) + (138 + n * 40 + (m - 0.5f) * 20) * shallow;
-                b = b * (1 - shallow) + (178 + n * 30 + (m - 0.5f) * 16) * shallow;
-                r *= 1.f - 0.45f * deep; g *= 1.f - 0.38f * deep; b *= 1.f - 0.28f * deep;
-                float ic = fbm(u * 0.22f + 11.f, v * 0.22f + 5.f, 41, 4);
-                float ice = smooth(0.70f, 0.76f, ic) * 0.85f;
-                r = r * (1 - ice) + (198 + (m - 0.5f) * 30) * ice;
-                g = g * (1 - ice) + (224 + (m - 0.5f) * 20) * ice;
-                b = b * (1 - ice) + (244 + (m - 0.5f) * 10) * ice;
-                float rr = fbm(u * 0.65f - 5.f, v * 0.65f + 1.f, 31, 3);
-                float ridge = 1.f - std::abs(2.f * rr - 1.f);
-                float vein = ridge > 0.92f ? (ridge - 0.92f) / 0.08f * (1.f - ice) : 0.f;
-                waterBase_[i] = pack(int(r + 14 * vein), int(g + 24 * vein), int(b + 20 * vein));
-                waterVein_[i] = uint8_t(std::clamp(vein, 0.f, 1.f) * 255.f);
-            }
-            // --- Rock: grey mountain stone with darker strata ---
-            {
-                float n = fbm(u * 0.5f + 20.f, v * 0.5f + 8.f, 51, 3);
-                float m = fbm(u * 2.2f, v * 2.2f, 57, 2);
-                float strata = std::sin((u * 0.8f + v * 1.3f) * 3.2f + n * 6.f) * 0.5f + 0.5f;
-                float r = 100 + n * 44 + (m - 0.5f) * 26 - strata * 16 + sp * 8;
-                float g = 94 + n * 40 + (m - 0.5f) * 24 - strata * 14 + sp * 8;
-                float b = 98 + n * 38 + (m - 0.5f) * 24 - strata * 10 + sp * 8;
-                rockBase_[i] = pack(int(r), int(g), int(b));
-            }
-            // --- River: deep clear water ---
-            {
-                float n = fbm(u * 0.35f, v * 0.35f, 61, 3);
-                float m = fbm(u * 1.4f, v * 1.4f, 67, 2);
-                riverBase_[i] = pack(int(20 + n * 16 + (m - 0.5f) * 8), int(86 + n * 44 + (m - 0.5f) * 14), int(168 + n * 40 + (m - 0.5f) * 14));
+                float sh = smooth(0.52f, 0.70f, patch);
+                float k = big * 16.f + mid * 7.f + grain;
+                waterBase_[i] = pack(int(pal::WATER_GROUND[0] + k * 0.7f + sh * 8.f), int(pal::WATER_GROUND[1] + k * 0.9f + sh * 18.f), int(pal::WATER_GROUND[2] + k * 1.0f + sh * 20.f));
             }
         }
     }
     pixels_.assign(TS * TS, 0);
-    glowPixF_.assign(TS * TS, 0);
-    glowPixW_.assign(TS * TS, 0);
     miniPixels_.assign(MINI * MINI, 0);
 }
 
@@ -123,16 +64,51 @@ void Renderer::buildClouds() {
     }
 }
 
+namespace {
+// What the player sees as owner: single stray tiles are ignored so borders do not sprout tiny loops
+// (capture progress and flip flashes still show those tiles being fought over).
+void visualOwner(const Game& g, float* out) {
+    static float raw[CELLS];
+    for (int c = 0; c < CELLS; ++c) raw[c] = g.owner[c] == idx(Empire::Water) ? 1.f : 0.f;
+    for (int y = 0; y < GRID; ++y)
+        for (int x = 0; x < GRID; ++x) {
+            const int c = y * GRID + x;
+            int diff = 0, n = 0;
+            const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+            for (int k = 0; k < 4; ++k) {
+                int nx = x + dx[k], ny = y + dy[k];
+                if (nx < 0 || ny < 0 || nx >= GRID || ny >= GRID) continue;
+                ++n;
+                diff += raw[ny * GRID + nx] != raw[c];
+            }
+            out[c] = (n > 0 && diff >= std::max(3, n - 1)) ? 1.f - raw[c] : raw[c];
+        }
+}
+// light blur so territory outlines are smooth curves instead of tile staircases
+void blurField(const float* in, float* out) {
+    static float tmp[CELLS];
+    const float w0 = 0.12f, w1 = 1.f - 2.f * w0;
+    for (int y = 0; y < GRID; ++y)
+        for (int x = 0; x < GRID; ++x)
+            tmp[y * GRID + x] = in[y * GRID + std::max(0, x - 1)] * w0 + in[y * GRID + x] * w1 + in[y * GRID + std::min(GRID - 1, x + 1)] * w0;
+    for (int y = 0; y < GRID; ++y)
+        for (int x = 0; x < GRID; ++x)
+            out[y * GRID + x] = tmp[std::max(0, y - 1) * GRID + x] * w0 + tmp[y * GRID + x] * w1 + tmp[std::min(GRID - 1, y + 1) * GRID + x] * w0;
+}
+float fieldAt(const float* f, Vec2 w) {
+    float fx = w.x / TILE - 0.5f, fy = w.y / TILE - 0.5f;
+    int ix = int(std::floor(fx)), iy = int(std::floor(fy));
+    float tx = fx - ix, ty = fy - iy;
+    auto F = [&](int x, int y) { return f[std::clamp(y, 0, GRID - 1) * GRID + std::clamp(x, 0, GRID - 1)]; };
+    return (F(ix, iy) * (1 - tx) + F(ix + 1, iy) * tx) * (1 - ty) + (F(ix, iy + 1) * (1 - tx) + F(ix + 1, iy + 1) * tx) * ty;
+}
+}
+
 void Renderer::rebuildTerrain(const Game& g) {
-    static float own[CELLS], rivM[CELLS], fordM[CELLS], mtnM[CELLS], brM[CELLS];
-    for (int c = 0; c < CELLS; ++c) {
-        own[c] = g.owner[c] == idx(Empire::Water) ? 1.f : 0.f;
-        const Terrain tt = static_cast<Terrain>(g.terrain[c]);
-        rivM[c] = (tt == Terrain::River || tt == Terrain::Ford || tt == Terrain::Bridge) ? 1.f : 0.f;
-        fordM[c] = (tt == Terrain::Ford || tt == Terrain::Bridge) ? 1.f : 0.f;
-        mtnM[c] = tt == Terrain::Mountain ? 1.f : 0.f;
-        brM[c] = tt == Terrain::Bridge ? 1.f : 0.f;
-    }
+    static float own[CELLS], sm[CELLS];
+    visualOwner(g, own);
+    blurField(own, sm);
+
     static int   xi0[TS], xi1[TS];
     static float xt[TS];
     for (int x = 0; x < TS; ++x) {
@@ -142,75 +118,100 @@ void Renderer::rebuildTerrain(const Game& g) {
         xi0[x] = std::clamp(i, 0, GRID - 1);
         xi1[x] = std::clamp(i + 1, 0, GRID - 1);
     }
-    const float W = 0.07f, EDGE = 0.10f;
     for (int y = 0; y < TS; ++y) {
         float v = (y + 0.5f) / TEXEL - 0.5f;
         int j = int(std::floor(v));
         float ty = v - j;
         int y0 = std::clamp(j, 0, GRID - 1), y1 = std::clamp(j + 1, 0, GRID - 1);
         for (int x = 0; x < TS; ++x) {
-            float a = own[y0 * GRID + xi0[x]], b = own[y0 * GRID + xi1[x]];
-            float c = own[y1 * GRID + xi0[x]], d = own[y1 * GRID + xi1[x]];
+            float a = sm[y0 * GRID + xi0[x]], b = sm[y0 * GRID + xi1[x]];
+            float c = sm[y1 * GRID + xi0[x]], d = sm[y1 * GRID + xi1[x]];
             float f = (a * (1 - xt[x]) + b * xt[x]) * (1 - ty) + (c * (1 - xt[x]) + d * xt[x]) * ty;
-            float s = smooth(0.5f - W, 0.5f + W, f);
+            float s = smooth(0.46f, 0.54f, f);          // the same 0.5 iso-line the vector frontier follows
             const int i = y * TS + x;
             uint32_t fp = fireBase_[i], wp = waterBase_[i];
             float r = (fp & 255) * (1 - s) + (wp & 255) * s;
             float gg = ((fp >> 8) & 255) * (1 - s) + ((wp >> 8) & 255) * s;
             float bb = ((fp >> 16) & 255) * (1 - s) + ((wp >> 16) & 255) * s;
-            // geography masks, sampled with the same bilinear weights
-            auto bil = [&](const float* A) {
-                float aa = A[y0 * GRID + xi0[x]], bb2 = A[y0 * GRID + xi1[x]], cc = A[y1 * GRID + xi0[x]], dd = A[y1 * GRID + xi1[x]];
-                return (aa * (1 - xt[x]) + bb2 * xt[x]) * (1 - ty) + (cc * (1 - xt[x]) + dd * xt[x]) * ty;
-            };
-            const float rm = bil(rivM), fm = bil(fordM), mm = bil(mtnM), bm = bil(brM);
-            const float s3 = smooth(0.38f, 0.62f, rm), s2 = smooth(0.40f, 0.60f, mm);
-
-            float e = std::abs(f - 0.5f);
-            if (e < EDGE) {                         // glowing frontier line between the empires
-                float k = 1.f - e / EDGE;
-                k = k * k * 0.7f * (1.f - 0.8f * std::max(s3, s2));
-                r += (255 - r) * k; gg += (236 - gg) * k; bb += (190 - bb) * k;
-            }
-            if (mm > 0.02f) {                       // mountains: bare rock, darker foothills around them
-                uint32_t rp = rockBase_[i];
-                float foot = smooth(0.08f, 0.42f, mm) * (1.f - s2) * 0.38f;
-                r *= 1.f - foot; gg *= 1.f - foot; bb *= 1.f - foot;
-                r = r * (1 - s2) + (rp & 255) * s2;
-                gg = gg * (1 - s2) + ((rp >> 8) & 255) * s2;
-                bb = bb * (1 - s2) + ((rp >> 16) & 255) * s2;
-            }
-            if (rm > 0.02f) {                       // rivers: muddy banks, deep water, pale shallows at fords
-                float bank = smooth(0.10f, 0.40f, rm) * (1.f - s3) * 0.6f;
-                r = r * (1 - bank) + 92 * bank; gg = gg * (1 - bank) + 80 * bank; bb = bb * (1 - bank) + 60 * bank;
-                uint32_t wp = riverBase_[i];
-                float shallow = fm * s3 * 0.75f;
-                float wr = (wp & 255) * (1 - shallow) + 110 * shallow;
-                float wg = ((wp >> 8) & 255) * (1 - shallow) + 188 * shallow;
-                float wb = ((wp >> 16) & 255) * (1 - shallow) + 206 * shallow;
-                r = r * (1 - s3) + wr * s3; gg = gg * (1 - s3) + wg * s3; bb = bb * (1 - s3) + wb * s3;
-            }
             pixels_[i] = pack(int(r), int(gg), int(bb));
-
-            // animated glow layers (additive): lava cracks over Fire land, caustics over Water and rivers
-            float lv = fireVein_[i] * (1.f - s) * (1.f - s3) * (1.f - s2) * (1.f / 255.f);
-            float cv = waterVein_[i] * (s * (1.f - s3) + s3 * 1.25f) * (1.f - s2) * (1.f - smooth(0.2f, 0.6f, bm)) * (1.f / 255.f);
-            glowPixF_[i] = pack(int(255 * lv), int(120 * lv), int(36 * lv));
-            glowPixW_[i] = pack(int(40 * cv), int(95 * cv), int(165 * cv));
         }
     }
-    auto upload = [&](SDL_Texture*& tex, std::vector<uint32_t>& px, bool additive) {
-        if (!tex) {
-            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
-            tex = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, TS, TS);
-            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
-            if (tex) SDL_SetTextureBlendMode(tex, additive ? SDL_BLENDMODE_ADD : SDL_BLENDMODE_NONE);
+    if (!terrain_) {
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+        terrain_ = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, TS, TS);
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+    }
+    if (terrain_) SDL_UpdateTexture(terrain_, nullptr, pixels_.data(), TS * 4);
+}
+
+// Marching squares on a (blurred) 0/1 field: the 0.5 iso-line becomes smooth line segments.
+static void marchingSquares(const float* f, std::vector<std::pair<Vec2, Vec2>>& out) {
+    auto F = [&](int x, int y) { return f[std::clamp(y, 0, GRID - 1) * GRID + std::clamp(x, 0, GRID - 1)]; };
+    auto P = [&](int x, int y) { return Vec2{(x + 0.5f) * TILE, (y + 0.5f) * TILE}; };
+    for (int iy = -1; iy < GRID; ++iy)
+        for (int ix = -1; ix < GRID; ++ix) {
+            const float v00 = F(ix, iy), v10 = F(ix + 1, iy), v11 = F(ix + 1, iy + 1), v01 = F(ix, iy + 1);
+            const int cs = (v00 >= 0.5f ? 1 : 0) | (v10 >= 0.5f ? 2 : 0) | (v11 >= 0.5f ? 4 : 0) | (v01 >= 0.5f ? 8 : 0);
+            if (cs == 0 || cs == 15) continue;
+            auto lerpP = [&](Vec2 pa, float va, Vec2 pb, float vb) { float t = (0.5f - va) / (vb - va); return pa + (pb - pa) * t; };
+            const Vec2 p00 = P(ix, iy), p10 = P(ix + 1, iy), p11 = P(ix + 1, iy + 1), p01 = P(ix, iy + 1);
+            auto edge = [&](int e) {
+                switch (e) {
+                case 0: return lerpP(p00, v00, p10, v10);
+                case 1: return lerpP(p10, v10, p11, v11);
+                case 2: return lerpP(p01, v01, p11, v11);
+                default: return lerpP(p00, v00, p01, v01);
+                }
+            };
+            auto add = [&](int e1, int e2) { out.push_back({edge(e1), edge(e2)}); };
+            const bool centreIn = (v00 + v10 + v11 + v01) * 0.25f >= 0.5f;
+            switch (cs) {
+            case 1: case 14: add(3, 0); break;
+            case 2: case 13: add(0, 1); break;
+            case 3: case 12: add(3, 1); break;
+            case 4: case 11: add(1, 2); break;
+            case 6: case 9:  add(0, 2); break;
+            case 7: case 8:  add(3, 2); break;
+            case 5:  if (centreIn) { add(0, 1); add(2, 3); } else { add(3, 0); add(1, 2); } break;
+            case 10: if (centreIn) { add(3, 0); add(1, 2); } else { add(0, 1); add(2, 3); } break;
+            }
         }
-        if (tex) SDL_UpdateTexture(tex, nullptr, px.data(), TS * 4);
-    };
-    upload(terrain_, pixels_, false);
-    upload(glowFire_, glowPixF_, true);
-    upload(glowWater_, glowPixW_, true);
+}
+
+void Renderer::buildContours(const Game& g, bool regions) {
+    std::vector<std::pair<Vec2, Vec2>> raw;
+    static float f[CELLS], sm[CELLS];
+    if (!regions) {
+        visualOwner(g, f);
+        blurField(f, sm);
+        marchingSquares(sm, raw);
+        frontier_.clear();
+        frontier_.reserve(raw.size());
+        for (auto& s : raw) {
+            Vec2 m = (s.first + s.second) * 0.5f, d = s.second - s.first;
+            if (d.lengthSq() < 1e-4f) continue;
+            Vec2 n = perp(d.normalized());
+            if (fieldAt(sm, m + n * 3.f) < fieldAt(sm, m - n * 3.f)) n = n * -1.f;   // point towards the Water side
+            frontier_.push_back({s.first, s.second, n});
+        }
+    } else {
+        regionLines_.clear();
+        for (int r = 0; r < NUM_REGIONS; ++r) {
+            for (int c = 0; c < CELLS; ++c) f[c] = g.regionOf[c] == r ? 1.f : 0.f;
+            blurField(f, sm);
+            raw.clear();
+            marchingSquares(sm, raw);
+            for (auto& s : raw) {
+                Vec2 m = (s.first + s.second) * 0.5f, d = s.second - s.first;
+                if (d.lengthSq() < 1e-4f) continue;
+                Vec2 n = perp(d.normalized());
+                Vec2 q = m + (fieldAt(sm, m + n * 3.f) < fieldAt(sm, m - n * 3.f) ? n : n * -1.f) * 7.f;   // a point just outside region r
+                if (q.x < 0 || q.y < 0 || q.x >= WORLD || q.y >= WORLD) continue;
+                if (g.regionOf[cellOf(q)] < r) continue;                                                 // draw each border once
+                regionLines_.push_back({s.first, s.second, n});
+            }
+        }
+    }
 }
 
 void Renderer::rebuildMinimap(const Game& g) {
@@ -218,18 +219,18 @@ void Renderer::rebuildMinimap(const Game& g) {
         for (int x = 0; x < MINI; ++x) {
             const int tx = x / 2, ty = y / 2, c = cellAt(tx, ty);
             const bool fire = g.owner[c] == idx(Empire::Fire);
-            float r = fire ? 205 : 46, gg = fire ? 74 : 118, b = fire ? 44 : 214;
+            float r = fire ? 170 : 52, gg = fire ? 104 : 112, b = fire ? 70 : 160;
             const int nx = tx + ((x & 1) ? 1 : -1), ny = ty + ((y & 1) ? 1 : -1);
             bool edge = (nx >= 0 && nx < GRID && g.regionOf[cellAt(nx, ty)] != g.regionOf[c]) ||
                         (ny >= 0 && ny < GRID && g.regionOf[cellAt(tx, ny)] != g.regionOf[c]);
             switch (static_cast<Terrain>(g.terrain[c])) {
-            case Terrain::River:    r = 70;  gg = 170; b = 235; break;
-            case Terrain::Ford:     r = 150; gg = 205; b = 220; break;
-            case Terrain::Bridge:   r = 190; gg = 150; b = 90;  break;
-            case Terrain::Mountain: r = r * 0.35f + 92; gg = gg * 0.35f + 92; b = b * 0.35f + 100; break;
+            case Terrain::River:    r = 70;  gg = 150; b = 205; break;
+            case Terrain::Ford:     r = 140; gg = 190; b = 205; break;
+            case Terrain::Bridge:   r = 180; gg = 140; b = 90;  break;
+            case Terrain::Mountain: r = r * 0.35f + 88; gg = gg * 0.35f + 88; b = b * 0.35f + 96; break;
             default: break;
             }
-            if (edge) { r *= 0.45f; gg *= 0.45f; b *= 0.45f; }
+            if (edge) { r *= 0.62f; gg *= 0.62f; b *= 0.62f; }
             miniPixels_[y * MINI + x] = pack(int(r), int(gg), int(b));
         }
     if (!mini_) mini_ = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, MINI, MINI);
@@ -241,6 +242,8 @@ void Renderer::updateTerrain(const Game& g, double t) {
     if (fresh || (terrainVer_ != g.mapVersion && t - lastTerrainBuild_ > 0.2)) {
         rebuildTerrain(g);
         rebuildMinimap(g);
+        buildContours(g, false);
+        if (fresh || regionUid_ != g.uid) { buildContours(g, true); regionUid_ = g.uid; }
         if (fresh) resetEffects();
         terrainUid_ = g.uid;
         terrainVer_ = g.mapVersion;
@@ -343,7 +346,6 @@ void Renderer::drawWorld(const Game& g, const HudState& hud, double t) {
 
     // night tint and dynamic lights, then everything that glows by itself
     applyLighting(g, t);
-    drawGlowLayers(t);
     drawEffects(g, t);
     drawAmbient(g, t);
 
@@ -396,6 +398,9 @@ void Renderer::drawWorld(const Game& g, const HudState& hud, double t) {
 void Renderer::drawClouds(double t) {
     if (!clouds_ || set_.quality == 0) return;
     flush();
+    int cw = 0, ch = 0;
+    SDL_QueryTexture(clouds_, nullptr, nullptr, &cw, &ch);
+    const SDL_Rect cloudSrc{1, 1, cw - 2, ch - 2};
     const float tile = 1700.f;
     const float ox = std::fmod(float(t) * 7.f, tile), oy = std::fmod(float(t) * 3.f, tile);
     SDL_SetTextureAlphaMod(clouds_, set_.quality == 1 ? 170 : 255);
@@ -404,9 +409,35 @@ void Renderer::drawClouds(double t) {
             float wx = ix * tile + ox, wy = iy * tile + oy;
             SDL_FPoint a = P(wx, wy), b = P(wx + tile, wy + tile);
             if (b.x < 0 || b.y < 0 || a.x > mapRect_.w || a.y > mapRect_.h) continue;
-            SDL_FRect dst{a.x, a.y, b.x - a.x, b.y - a.y};
-            SDL_RenderCopyF(ren_, clouds_, nullptr, &dst);
+            const float x0 = std::floor(a.x), y0 = std::floor(a.y);     // whole-pixel edges so neighbouring tiles abut exactly
+            SDL_FRect dst{x0, y0, std::floor(b.x) - x0, std::floor(b.y) - y0};
+            SDL_RenderCopyF(ren_, clouds_, &cloudSrc, &dst);
         }
+}
+
+// Smooth vector borders. The frontier is a double line, orange on the Fire side and sky blue on the
+// Water side, over a dark underlay so it reads on any ground; region borders are a faint hairline.
+void Renderer::drawBorders(const Game& g, double t) {
+    (void)g; (void)t;
+    const float px = 1.f / cam.zoom;                                  // one screen pixel in world units
+    const float detail = smooth(0.30f, 0.60f, cam.zoom);
+    if (detail > 0.01f)
+        for (const Seg& s : regionLines_) {
+            if (!vis((s.a + s.b) * 0.5f, 30)) continue;
+            line(s.a, s.b, 1.3f * px, col(236, 240, 246, int(46 * detail)));
+        }
+    for (const Seg& s : frontier_) {
+        const Vec2 m = (s.a + s.b) * 0.5f;
+        if (!vis(m, 30)) continue;
+        line(s.a, s.b, 6.2f * px, col(10, 12, 18, 96));
+    }
+    for (const Seg& s : frontier_) {
+        const Vec2 m = (s.a + s.b) * 0.5f;
+        if (!vis(m, 30)) continue;
+        const Vec2 o = s.n * (2.5f * px);
+        line(s.a - o, s.b - o, 2.5f * px, withAlpha(FIRE_THEME.glow, 240));
+        line(s.a + o, s.b + o, 2.5f * px, withAlpha(WATER_THEME.glow, 240));
+    }
 }
 
 void Renderer::drawTerrain(const Game& g, double t) {
@@ -423,119 +454,72 @@ void Renderer::drawTerrain(const Game& g, double t) {
     const int y0 = std::clamp(int(tl.y / TILE) - 1, 0, GRID - 1), y1 = std::clamp(int(br.y / TILE) + 1, 0, GRID - 1);
     const float T = float(TILE);
 
+    // capture progress and flip flashes: soft round blobs, not hard squares
     for (int ty = y0; ty <= y1; ++ty)
         for (int tx = x0; tx <= x1; ++tx) {
             const int c = cellAt(tx, ty);
-            const float x = tx * T, y = ty * T;
-            // region borders
-            if (tx + 1 < GRID && g.regionOf[c] != g.regionOf[c + 1]) line({x + T, y}, {x + T, y + T}, 2.2f, col(0, 0, 0, 105));
-            if (ty + 1 < GRID && g.regionOf[c] != g.regionOf[c + GRID]) line({x, y + T}, {x + T, y + T}, 2.2f, col(0, 0, 0, 105));
-            // capture progress and flip flashes
+            const float cx = (tx + 0.5f) * T, cy = (ty + 0.5f) * T;
             if (g.progress[c] > 0.03f) {
                 Empire att = opposite(static_cast<Empire>(g.owner[c]));
-                float s = T * (0.3f + 0.65f * std::min(1.f, g.progress[c]));
-                float o = (T - s) * 0.5f;
-                rect(x + o, y + o, s, s, withAlpha(theme(att).glow, 90 + 110 * g.progress[c]));
+                float k = std::min(1.f, g.progress[c]);
+                circle(cx, cy, T * (0.18f + 0.34f * k), withAlpha(theme(att).glow, 70 + 120 * k));
             }
-            if (g.flash[c] > 0.01f) rect(x, y, T, T, col(255, 255, 255, int(150 * g.flash[c])));
+            if (g.flash[c] > 0.01f) glowDisc(cx, cy, T * 1.3f, col(255, 255, 255, int(150 * g.flash[c])));
         }
-    if (cam.zoom > 0.3f) drawFeatures(g, x0, y0, x1, y1, t);
-    if (cam.zoom > 0.55f && set_.quality > 0) drawDecor(g, x0, y0, x1, y1, t);
+    drawFeatures(g, x0, y0, x1, y1, t);
+    if (cam.zoom > 0.8f && set_.quality > 0) drawDecor(g, x0, y0, x1, y1, t);
 }
 
-// Scenery: purely visual, placed by hashing the tile number so it is stable.
+// Scenery: sparse, low contrast and clustered (never confetti), only when zoomed in close.
 void Renderer::drawDecor(const Game& g, int x0, int y0, int x1, int y1, double t) {
     const float T = float(TILE);
-    const bool rich = set_.quality >= 2;
+    const float fade = smooth(0.8f, 1.2f, cam.zoom);
+    const float density = set_.quality >= 2 ? 1.f : 0.5f;
+    (void)t;
     for (int ty = y0; ty <= y1; ++ty)
         for (int tx = x0; tx <= x1; ++tx) {
             const int c = cellAt(tx, ty);
+            if (g.terrain[c] != uint8_t(Terrain::Plain)) continue;
             const uint32_t h = hash32(uint32_t(c) * 2654435761u + 17u);
             const float x = tx * T, y = ty * T;
-            // keep the ground around castles clear
+            // props appear in a few clusters rather than evenly spread
+            const float cluster = vnoise(x * 0.012f, y * 0.012f, 91);
+            if (cluster < 0.56f) continue;
+            const float chance = (float(h & 1023) / 1023.f);
+            if (chance > 0.16f * density) continue;
             bool nearCastle = false;
             for (const Region& r : g.regions)
-                if (std::abs(x + T / 2 - r.pos.x) < r.radius + 26 && std::abs(y + T / 2 - r.pos.y) < r.radius + 26) { nearCastle = true; break; }
-            if (nearCastle || g.terrain[c] != uint8_t(Terrain::Plain)) continue;
+                if (std::abs(x + T / 2 - r.pos.x) < r.radius + 34 && std::abs(y + T / 2 - r.pos.y) < r.radius + 34) { nearCastle = true; break; }
+            if (nearCastle) continue;
             const bool fire = g.owner[c] == idx(Empire::Fire);
-            const uint32_t pick = (h >> 12) % 64;
-            const float ox = x + 4 + float((h >> 20) % 12), oy = y + 6 + float((h >> 24) % 10);
+            const float ox = x + 4 + float((h >> 12) % 12), oy = y + 6 + float((h >> 18) % 10);
+            alphaMul_ = fade;
             if (fire) {
-                if (pick < 6) {                       // glowing embers
-                    float a = 0.5f + 0.5f * std::sin(float(t) * 2.5f + float(h & 63));
-                    setAdditive(true);
-                    circle(ox, oy, 1.5f, col(255, 170, 60, int(80 + 150 * a)));
-                    circle(ox, oy, 4.f, col(255, 110, 30, int(18 + 30 * a)));
-                    setAdditive(false);
-                } else if (pick < 11) {               // volcanic rocks
-                    circle(ox + 0.8f, oy + 1.4f, 3.8f, col(0, 0, 0, 70));
-                    circle(ox, oy, 3.5f, col(46, 26, 24));
-                    circle(ox - 0.8f, oy - 0.9f, 1.9f, col(88, 54, 48));
-                } else if (rich && pick < 14) {       // charred tree
-                    line({ox, oy + 5}, {ox + 0.5f, oy - 7}, 2.2f, col(26, 16, 14));
-                    line({ox + 0.3f, oy - 2}, {ox + 5, oy - 8}, 1.4f, col(30, 18, 16));
-                    line({ox + 0.3f, oy - 4}, {ox - 4, oy - 10}, 1.3f, col(30, 18, 16));
-                    line({ox + 0.5f, oy - 7}, {ox + 2, oy - 11}, 1.1f, col(34, 20, 18));
-                    setAdditive(true);
-                    float f = 0.6f + 0.4f * std::sin(float(t) * 7 + float(h & 31));
-                    circle(ox + 5, oy - 8, 1.8f * f, col(255, 140, 40, 200));
-                    setAdditive(false);
-                } else if (rich && pick < 15) {       // lava vent
-                    float a = 0.5f + 0.5f * std::sin(float(t) * 1.7f + float(h & 15));
-                    circle(ox, oy, 5.5f, col(24, 10, 8));
-                    setAdditive(true);
-                    circle(ox, oy, 3.4f, col(255, 120, 30, int(120 + 100 * a)));
-                    circle(ox, oy, 8.f, col(255, 90, 20, int(24 + 26 * a)));
-                    setAdditive(false);
+                if ((h >> 28) % 4 != 0) {                       // small boulders
+                    const float s = 3.0f + float((h >> 22) % 3);
+                    ellipse(ox + 1.2f, oy + s * 0.55f, s * 1.1f, s * 0.45f, col(0, 0, 0, 46));
+                    circle(ox, oy, s, col(104, 80, 66));
+                    circle(ox - s * 0.28f, oy - s * 0.3f, s * 0.55f, col(138, 110, 90));
+                } else if (set_.quality >= 2) {                // a bare dead tree
+                    ellipse(ox + 1.f, oy + 4.f, 5.f, 2.f, col(0, 0, 0, 40));
+                    line({ox, oy + 3.f}, {ox, oy - 7.f}, 1.7f, col(62, 46, 40));
+                    line({ox, oy - 3.f}, {ox + 4.f, oy - 8.f}, 1.2f, col(62, 46, 40));
+                    line({ox, oy - 5.f}, {ox - 3.5f, oy - 10.f}, 1.2f, col(62, 46, 40));
                 }
             } else {
-                if (pick < 16 && (pick & 1) == 0) {   // ripples
-                    float y0r = y + 5 + float((h >> 20) % 10);
-                    float ph = float(t) * 1.6f + float(h & 31);
-                    float d1 = std::sin(ph) * 1.1f, d2 = std::sin(ph + 1.5f) * 1.1f;
-                    SDL_Color k = col(215, 238, 255, 62);
-                    line({x + 3, y0r + d1}, {x + 8, y0r - 1.4f + d2}, 1.2f, k);
-                    line({x + 8, y0r - 1.4f + d2}, {x + 13, y0r + d1}, 1.2f, k);
-                    line({x + 13, y0r + d1}, {x + 17, y0r - 1.f + d2}, 1.2f, k);
-                } else if (rich && pick >= 16 && pick < 20) {   // reeds
-                    for (int k = 0; k < 4; ++k) {
-                        float bx = ox + k * 2.2f - 3, sway = std::sin(float(t) * 1.8f + k * 0.8f + float(h & 15)) * 1.6f;
-                        line({bx, oy + 5}, {bx + sway, oy - 6 - (k % 2) * 2}, 1.2f, col(70 + k * 8, 150, 120));
-                    }
-                } else if (rich && pick >= 20 && pick < 22) {   // coral
-                    circle(ox, oy + 1, 3.6f, col(224, 96, 120));
-                    circle(ox + 3, oy - 1, 2.8f, col(240, 140, 90));
-                    circle(ox - 2.5f, oy - 1.5f, 2.4f, col(190, 90, 170));
-                    circle(ox - 0.7f, oy - 0.6f, 1.2f, col(255, 200, 200, 190));
-                } else if (rich && pick == 22) {                // drifting ice shard
-                    float bob = std::sin(float(t) * 0.9f + float(h & 31)) * 0.8f;
-                    tri({ox - 3, oy + 3 + bob}, {ox + 3, oy + 3 + bob}, {ox, oy - 6 + bob}, col(215, 240, 255, 230));
-                    tri({ox, oy + 3 + bob}, {ox + 3, oy + 3 + bob}, {ox, oy - 6 + bob}, col(150, 200, 235, 230));
+                if ((h >> 28) % 3 != 0) {                       // pale pebbles under the water line
+                    const float s = 2.4f + float((h >> 22) % 3);
+                    circle(ox, oy, s, col(92, 134, 150, 150));
+                    circle(ox - s * 0.25f, oy - s * 0.28f, s * 0.5f, col(150, 190, 204, 120));
+                } else if (set_.quality >= 2) {                // reeds
+                    for (int k = 0; k < 4; ++k) line({ox + k * 1.8f - 3, oy + 4}, {ox + k * 2.2f - 3.5f, oy - 5.f - (k % 2) * 2.f}, 1.1f, col(110, 160, 150, 190));
                 }
             }
+            alphaMul_ = 1.f;
         }
 }
 
-void Renderer::drawGlowLayers(double t) {
-    flush();
-    const SDL_FPoint a = P(0, 0), b = P(WORLD, WORLD);
-    SDL_FRect dst{a.x, a.y, b.x - a.x, b.y - a.y};
-    if (glowFire_) {
-        float pulse = 0.62f + 0.38f * std::sin(float(t) * 1.6f);
-        SDL_SetTextureAlphaMod(glowFire_, uint8_t(255 * pulse));
-        SDL_RenderCopyF(ren_, glowFire_, nullptr, &dst);
-    }
-    if (glowWater_) {
-        for (int k = 0; k < (set_.quality >= 1 ? 2 : 1); ++k) {   // two drifting copies make the caustics shimmer
-            float ph = float(t) * (0.22f + 0.07f * k) + k * 2.1f;
-            SDL_FRect d2{dst.x + std::sin(ph) * 5.f * cam.zoom, dst.y + std::cos(ph * 1.3f) * 4.f * cam.zoom, dst.w, dst.h};
-            SDL_SetTextureAlphaMod(glowWater_, uint8_t(k == 0 ? 150 : 90));
-            SDL_RenderCopyF(ren_, glowWater_, nullptr, &d2);
-        }
-    }
-}
-
-// ======================================================== castles, orders ==
+void Renderer::drawGlowLayers(double) {}
 
 void Renderer::drawCastle(const Game& g, const Region& r, const HudState& hud, double t) {
     const float S = r.radius;
@@ -560,10 +544,7 @@ void Renderer::drawCastle(const Game& g, const Region& r, const HudState& hud, d
     const int damage = hpf < 0.25f ? 2 : hpf < 0.5f ? 1 : 0;
 
     // ground shadow and glow
-    setAdditive(true);
-    circle(p.x, p.y, S * 1.8f, withAlpha(th.glow, 20));
-    setAdditive(false);
-    rect(p.x - S + 5, p.y - S + 8, 2 * S, 2 * S, col(0, 0, 0, 85));
+    roundRect(p.x - S + 4, p.y - S + 7, 2 * S + 4, 2 * S + 4, 8.f, col(0, 0, 0, 70));
     drawTraitProp(r, t);
     if (r.trait == Trait::Fortress) {   // an extra outer wall with spikes
         const float R = S + 13.f;
@@ -706,8 +687,9 @@ void Renderer::drawCastle(const Game& g, const Region& r, const HudState& hud, d
         const float ctrl = std::clamp(r.control(), 0.f, 1.f);
         const float R = S + (cap ? 20.f : 15.f);
         const float a0 = -PI / 2;
-        arc(p.x, p.y, R, 3.f, a0, a0 + ctrl * 2 * PI, withAlpha(th.glow, ctrl < 0.999f ? 220 : 120));
-        if (ctrl < 0.999f) arc(p.x, p.y, R, 3.f, a0 + ctrl * 2 * PI, a0 + 2 * PI, withAlpha(theme(opposite(r.owner)).glow, 220));
+        arc(p.x, p.y, R, 5.f, 0, 2 * PI, col(16, 20, 32, 120));                                   // dark track
+        arc(p.x, p.y, R, 2.4f, a0, a0 + ctrl * 2 * PI, withAlpha(th.glow, ctrl < 0.999f ? 235 : 150));
+        if (ctrl < 0.999f) arc(p.x, p.y, R, 2.4f, a0 + ctrl * 2 * PI, a0 + 2 * PI, withAlpha(theme(opposite(r.owner)).glow, 235));
     }
 
     // selection brackets
@@ -736,13 +718,7 @@ void Renderer::drawCastle(const Game& g, const Region& r, const HudState& hud, d
         const float labelY = -(S + tr * 2.4f + (cap ? 52.f : 34.f)) * cam.zoom;
         std::string name = r.name;
         for (auto& ch : name) ch = char(std::toupper(ch));
-        worldLabel(p, name, 2, mix(th.accent, th.glow, 0.5f), labelY);
-        if (r.trait != Trait::None) {        // specialty badge beside the name
-            const float px = std::max(1.f, std::floor(2 * ui_ + 0.25f));
-            const float half = (float(name.size()) * 6.f - 1.f) * px * 0.5f;
-            const float k = 1.f / cam.zoom;
-            drawIcon(traitIcon(r.trait), p.x - (half + 11.f * ui_) * k, p.y + (labelY + 4.f * px) * k, 15.f * ui_ * k, traitColor(r.trait));
-        }
+        labelPlate(p, name, 1.75f, col(pal::TEXT[0], pal::TEXT[1], pal::TEXT[2]), th.glow, labelY, r.trait != Trait::None ? int(traitIcon(r.trait)) : -1, r.trait != Trait::None ? traitColor(r.trait) : col(255, 255, 255));
         if (r.lock > 0) worldLabel(p, fmt("OCCUPIED %.0fS", r.lock), 2, col(255, 120, 100), (S + 40) * cam.zoom);
     }
 }
@@ -863,7 +839,7 @@ void Renderer::drawAmbient(const Game& g, double t) {
     const double dt = std::clamp(t - lastMote_, 0.0, 0.1);
     lastMote_ = t;
     // new floating specks anywhere in view, matching the ground below (embers over Fire, bubbles over Water)
-    const float rate = (set_.quality == 1 ? 14.f : 30.f) * (mapRect_.w * mapRect_.h) / (1000.f * 800.f);
+    const float rate = (set_.quality == 1 ? 4.f : 9.f) * (mapRect_.w * mapRect_.h) / (1000.f * 800.f) * smooth(0.55f, 0.85f, cam.zoom);   // sparse, and none when zoomed out
     float want = rate * float(dt);
     while (want > 0) {
         if (rnd() < want) {
@@ -888,6 +864,7 @@ void Renderer::drawMotes(double t) {
         p.x += std::sin(age * 2.1f + m.pos.x) * 3.f;
         if (!vis(p, 10)) continue;
         float fade = std::sin(PI * k);
+        if (m.kind < 2) fade *= smooth(0.55f, 0.85f, cam.zoom);
         switch (m.kind) {
         case 0:   // ember
             glowDisc(p.x, p.y, m.size * 4.f, col(255, 120, 30, int(80 * fade)));
@@ -971,67 +948,166 @@ void Renderer::ellipseOutline(float x, float y, float rx, float ry, float thick,
     }
 }
 
-// Mountains, bridges, fords and river currents. Drawn row by row so lower peaks overlap higher ones.
-void Renderer::drawFeatures(const Game& g, int x0, int y0, int x1, int y1, double t) {
-    const float T = float(TILE);
-    auto isMtn = [&](int x, int y) { return x >= 0 && y >= 0 && x < GRID && y < GRID && g.terrain[cellAt(x, y)] == uint8_t(Terrain::Mountain); };
-    for (int ty = std::max(0, y0 - 1); ty <= std::min(GRID - 1, y1 + 2); ++ty)
-        for (int tx = x0; tx <= x1; ++tx) {
-            const int c = cellAt(tx, ty);
-            const Terrain tt = static_cast<Terrain>(g.terrain[c]);
-            if (tt == Terrain::Plain) continue;
-            const uint32_t h = hash32(uint32_t(c) * 2246822519u + 99u);
-            const float x = tx * T, y = ty * T;
+// ---- shared drawing grammar for geography: dark navy outline, flat two-tone faces, light from the
+// top-left, soft shadow to the bottom-right ----
+static const SDL_Color OUTLINE{16, 20, 32, 255};
 
-            if (tt == Terrain::Mountain) {
-                int nb = 0;
-                for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) if ((dx || dy) && isMtn(tx + dx, ty + dy)) ++nb;
-                const int peaks = (h & 3) == 0 && nb >= 5 ? 2 : 1;
-                for (int k = 0; k < peaks; ++k) {
-                    const uint32_t hh = hash32(h + uint32_t(k) * 7919u);
-                    float sz = 9.f + float(hh % 6) + (nb >= 6 ? 3.f : 0.f) - float(k) * 3.f;
-                    float px = x + 4.f + float((hh >> 8) % 12) + (k ? 8.f : 0.f), base = y + 13.f + float((hh >> 12) % 6) + (k ? -3.f : 0.f);
-                    const float H = sz * 1.55f;
-                    Vec2 apex{px, base - H}, bl{px - sz, base}, br{px + sz, base}, mid{px + sz * 0.12f, base + sz * 0.3f};
-                    ellipse(px + 2.f, base + 2.f, sz * 1.15f, sz * 0.38f, col(0, 0, 0, 70));
-                    tri(apex, bl, mid, col(84, 80, 92));
-                    tri(apex, mid, br, col(138, 134, 148));
-                    line(apex, mid, 1.f, col(210, 206, 220, 120));
-                    if (sz >= 11.f) {      // snow cap
-                        Vec2 a1{px - sz * 0.40f, base - H * 0.62f}, a2{px + sz * 0.40f, base - H * 0.60f}, a3{px + sz * 0.02f, base - H * 0.66f};
-                        tri(apex, a1, a3, col(206, 216, 234));
-                        tri(apex, a3, a2, col(244, 248, 255));
-                    }
+void Renderer::buildGeometry(const Game& g) {
+    peaks_.clear();
+    crossR_.clear();
+    for (const auto& stretch : g.ridges) {
+        float carry = 0;
+        for (size_t i = 1; i < stretch.size(); ++i) {
+            Vec2 a = stretch[i - 1].p, b = stretch[i].p;
+            const float seg = dist(a, b), r = stretch[i].r;
+            const float spacing = std::max(34.f, r * 1.35f);
+            for (float d = spacing - carry; d <= seg; d += spacing) {
+                const float t = seg > 0 ? d / seg : 0.f;
+                const Vec2 c = a + (b - a) * t;
+                const Vec2 nrm = perp((b - a).normalized());
+                const uint32_t h = hash32(uint32_t(c.x * 3.1f) * 73856093u ^ uint32_t(c.y * 1.7f) * 19349663u);
+                const float jitter = (float((h >> 4) & 255) / 255.f - 0.5f) * r * 0.5f;
+                peaks_.push_back({c + nrm * jitter, r * 0.55f + 9.f + float(h & 5), h});
+                if (r > 30.f && (h & 3) == 0) {                               // a smaller companion on one flank
+                    const float side = (h & 8) ? 1.f : -1.f;
+                    peaks_.push_back({c + nrm * (side * r * 0.62f) + Vec2{0, 4}, r * 0.38f + 6.f + float((h >> 8) & 4), h * 2654435761u});
                 }
-            } else if (tt == Terrain::Bridge) {
-                const bool vertical = g.terrainDir[c] == 1;        // planks run north-south
-                const float bx = vertical ? x + 2.5f : x - 1.f, by = vertical ? y - 1.f : y + 2.5f;
-                const float bw = vertical ? T - 5.f : T + 2.f, bh = vertical ? T + 2.f : T - 5.f;
-                rect(bx + 1.5f, by + 2.f, bw, bh, col(0, 0, 0, 70));
-                rect(bx, by, bw, bh, col(152, 110, 66));
-                for (int k = 0; k < 6; ++k) {
-                    if (vertical) rect(bx, by + 1.f + k * (bh / 6.f), bw, 1.1f, col(96, 66, 38, 190));
-                    else rect(bx + 1.f + k * (bw / 6.f), by, 1.1f, bh, col(96, 66, 38, 190));
-                }
-                SDL_Color rail = col(72, 48, 30);
-                if (vertical) { rect(bx - 1.5f, by, 2.2f, bh, rail); rect(bx + bw - 0.7f, by, 2.2f, bh, rail); }
-                else { rect(bx, by - 1.5f, bw, 2.2f, rail); rect(bx, by + bh - 0.7f, bw, 2.2f, rail); }
-            } else if (tt == Terrain::Ford) {
-                for (int k = 0; k < 3; ++k) {
-                    const uint32_t hh = hash32(h + uint32_t(k) * 31u);
-                    float sx = x + 3.f + float(hh % 14), sy = y + 3.f + float((hh >> 6) % 14);
-                    circleOutline(sx, sy, 4.6f + std::sin(float(t) * 2 + k) * 0.5f, 0.9f, col(230, 246, 255, 70));
-                    circle(sx + 0.6f, sy + 0.9f, 3.2f, col(0, 0, 0, 60));
-                    circle(sx, sy, 3.1f, col(122, 120, 128));
-                    circle(sx - 0.7f, sy - 0.8f, 1.7f, col(176, 174, 182));
-                }
-            } else if (tt == Terrain::River && (h & 3) == 0 && set_.quality > 0) {
-                float ph = std::fmod(float(t) * 9.f + float(h & 15), T);
-                float yy = y + 4.f + float((h >> 4) % 11);
-                line({x + ph - 5.f, yy}, {x + ph, yy}, 1.1f, col(225, 244, 255, 70));
-                line({x + std::fmod(ph + 9.f, T) - 4.f, yy + 5.f}, {x + std::fmod(ph + 9.f, T), yy + 5.f}, 1.f, col(225, 244, 255, 50));
+            }
+            carry = std::fmod(carry + seg, spacing);
+        }
+    }
+    std::sort(peaks_.begin(), peaks_.end(), [](const Peak& a, const Peak& b) { return a.pos.y < b.pos.y; });
+    for (const Crossing& c : g.crossings) {
+        float best = 1e9f, r = 24.f;
+        for (const auto& river : g.rivers)
+            for (const GeoPoint& gp : river) {
+                float d = distSq(gp.p, c.pos);
+                if (d < best) { best = d; r = gp.r; }
+            }
+        crossR_.push_back(r);
+    }
+    geoUid_ = g.uid;
+}
+
+void Renderer::ribbon(const std::vector<GeoPoint>& pts, float widen, SDL_Color edge, SDL_Color centre) {
+    if (pts.size() < 2) return;
+    auto side = [&](size_t i, float sgn) {
+        Vec2 prev = pts[i > 0 ? i - 1 : i].p, next = pts[i + 1 < pts.size() ? i + 1 : i].p;
+        Vec2 n = perp((next - prev).normalized());
+        return pts[i].p + n * (sgn * (pts[i].r + widen));
+    };
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+        if (!vis((pts[i].p + pts[i + 1].p) * 0.5f, pts[i].r + 60.f)) continue;
+        const Vec2 L0 = side(i, 1), R0 = side(i, -1), L1 = side(i + 1, 1), R1 = side(i + 1, -1);
+        const SDL_Color e = A(edge), c = A(centre);
+        auto V = [&](Vec2 p, SDL_Color k) { vb_.push_back({P(p), k, {0, 0}}); };
+        V(L0, e); V(pts[i].p, c); V(pts[i + 1].p, c);
+        V(L0, e); V(pts[i + 1].p, c); V(L1, e);
+        V(R0, e); V(pts[i].p, c); V(pts[i + 1].p, c);
+        V(R0, e); V(pts[i + 1].p, c); V(R1, e);
+    }
+    if (vb_.size() > 60000) flush();
+}
+
+void Renderer::drawRivers(const Game& g, double t) {
+    const float fade = smooth(0.25f, 0.5f, cam.zoom);
+    for (const auto& river : g.rivers) {
+        ribbon(river, 7.f, col(20, 34, 52, 0), col(20, 34, 52, 70));                 // soft dark banks
+        ribbon(river, 0.f, col(38, 74, 98, 255), col(58, 104, 132, 255));               // muted water, deeper towards the banks
+        if (set_.quality > 0 && fade > 0.01f) {                                       // a few moving highlights along the current
+            for (size_t i = 3; i + 3 < river.size(); i += 5) {
+                if (!vis(river[i].p, 40)) continue;
+                const float ph = std::sin(float(t) * 1.4f + float(i) * 0.7f) * 0.5f + 0.5f;
+                const Vec2 d = (river[i + 2].p - river[i - 2].p).normalized(), n = perp(d);
+                const Vec2 o = n * ((float((i * 37) % 11) - 5.f) * river[i].r * 0.11f);
+                line(river[i].p + o - d * 7.f, river[i].p + o + d * 7.f, 1.4f, col(190, 220, 236, int(54 * fade * (0.5f + ph))));
             }
         }
+    }
+}
+
+// rotated rectangle centred on c: axisA is a unit vector, halfA along it and halfB across it
+void Renderer::quadBox(Vec2 c, Vec2 a, float halfA, float halfB, SDL_Color k) {
+    const Vec2 b = perp(a);
+    quad(c - a * halfA - b * halfB, c + a * halfA - b * halfB, c + a * halfA + b * halfB, c - a * halfA + b * halfB, k);
+}
+
+void Renderer::drawCrossings(const Game& g, double t) {
+    (void)t;
+    const SDL_Color o = OUTLINE;
+    for (size_t i = 0; i < g.crossings.size(); ++i) {
+        const Crossing& c = g.crossings[i];
+        if (!vis(c.pos, 70)) continue;
+        const float r = i < crossR_.size() ? crossR_[i] : 24.f;
+        const Vec2 f = c.flow.normalized(), n = perp(f);           // f: with the river, n: across it
+        if (c.bridge) {
+            const float halfAcross = r + 12.f, halfAlong = 17.f;
+            quadBox(c.pos + Vec2{4, 5}, n, halfAcross, halfAlong, col(0, 0, 0, 80));                          // shadow
+            quadBox(c.pos, n, halfAcross + 2.f, halfAlong + 2.f, withAlpha(o, 230));                          // outline
+            quadBox(c.pos, n, halfAcross, halfAlong, col(150, 112, 76));                                      // deck
+            quadBox(c.pos - f * 3.f, n, halfAcross - 3.f, halfAlong - 8.f, col(176, 138, 98));               // lit centre strip
+            for (float k = -halfAcross + 6.f; k < halfAcross - 3.f; k += 7.f)                                 // planks
+                line(c.pos + n * k - f * (halfAlong - 3.f), c.pos + n * k + f * (halfAlong - 3.f), 1.1f, col(96, 68, 46, 150));
+            for (int sd = -1; sd <= 1; sd += 2) {                                                             // rails and posts
+                const Vec2 rc = c.pos + f * (sd * (halfAlong - 1.5f));
+                quadBox(rc, n, halfAcross, 1.9f, col(86, 62, 44));
+                for (int pe = -1; pe <= 1; pe += 2) {
+                    circle((rc + n * (pe * (halfAcross - 1.f))).x, (rc + n * (pe * (halfAcross - 1.f))).y, 3.4f, withAlpha(o, 220));
+                    circle((rc + n * (pe * (halfAcross - 1.f))).x, (rc + n * (pe * (halfAcross - 1.f))).y, 2.4f, col(188, 150, 108));
+                }
+            }
+        } else {                                                                                              // ford: pale shallows and stepping stones
+            const float L = r + 8.f;                                   // opaque pill of shallows across the river
+            for (int pass = 0; pass < 2; ++pass) {
+                const float hw = pass == 0 ? 19.f : 14.f, ln = pass == 0 ? L : L - 5.f;
+                const SDL_Color k = pass == 0 ? col(78, 128, 148) : col(104, 156, 172);
+                quadBox(c.pos, n, ln, hw, k);
+                for (int e = -1; e <= 1; e += 2) circle(c.pos.x + n.x * ln * e, c.pos.y + n.y * ln * e, hw, k);
+            }
+            const int stones = 5;
+            for (int k = 0; k < stones; ++k) {
+                const float u = (float(k) / (stones - 1) - 0.5f) * 2.f * (r * 0.92f);
+                const Vec2 sp = c.pos + n * u + f * (std::sin(float(k) * 2.3f) * 6.f);
+                circle(sp.x + 1.5f, sp.y + 2.f, 6.6f, col(0, 0, 0, 70));
+                circle(sp.x, sp.y, 6.2f, withAlpha(o, 230));
+                circle(sp.x, sp.y, 5.0f, col(150, 154, 166));
+                circle(sp.x - 1.4f, sp.y - 1.6f, 2.6f, col(196, 200, 210));
+            }
+        }
+    }
+}
+
+void Renderer::drawPeaks(double t) {
+    (void)t;
+    const SDL_Color o = OUTLINE;
+    for (const auto& stretchShadow : std::vector<int>{0}) { (void)stretchShadow; }
+    for (const Peak& pk : peaks_) {
+        if (!vis(pk.pos, pk.size * 2.f)) continue;
+        const float s = pk.size, H = s * 1.15f;
+        const Vec2 base{pk.pos.x, pk.pos.y + s * 0.30f};
+        const float lean = (float(pk.seed & 15) / 15.f - 0.5f) * s * 0.25f;
+        const Vec2 apex{base.x + lean, base.y - H}, bl{base.x - s, base.y}, br{base.x + s * 0.95f, base.y + s * 0.06f}, bm{base.x + s * 0.06f, base.y + s * 0.34f};
+        ellipse(base.x + s * 0.30f, base.y + s * 0.12f, s * 1.0f, s * 0.26f, col(0, 0, 0, 60));            // soft shadow, to the bottom-right
+        // outline first (slightly larger), then two flat faces: lit on the left, shaded on the right
+        const float e = 1.5f / cam.zoom;
+        tri(apex + Vec2{0, -e * 1.2f}, bl + Vec2{-e * 1.2f, e * 0.6f}, br + Vec2{e * 1.2f, e * 0.6f}, withAlpha(o, 235));
+        tri(apex, bl, bm, col(128, 136, 156));
+        tri(apex, bm, br, col(80, 88, 110));
+        if (s >= 17.f) {                                                                                       // snow cap
+            const Vec2 a1{apex.x - s * 0.34f, apex.y + H * 0.34f}, a2{apex.x + s * 0.32f, apex.y + H * 0.33f}, am{apex.x + s * 0.02f, apex.y + H * 0.46f};
+            tri(apex, a1, am, col(214, 222, 236));
+            tri(apex, am, a2, col(164, 178, 202));
+        }
+    }
+}
+
+// Mountains, rivers, bridges and fords: smooth vector forms from the stored geography.
+void Renderer::drawFeatures(const Game& g, int, int, int, int, double t) {
+    if (geoUid_ != g.uid) buildGeometry(g);
+    drawRivers(g, t);
+    drawBorders(g, t);
+    drawCrossings(g, t);
+    drawPeaks(t);
 }
 
 // A small scene beside each specialised castle, so a region's trait can be read at a glance.

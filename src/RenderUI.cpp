@@ -40,9 +40,8 @@ const char* SETTING_LABELS[int(SettingsRow::COUNT)] = {"MASTER VOLUME", "SOUND E
                                                         "DAMAGE NUMBERS", "DAY / NIGHT CYCLE", "GRAPHICS QUALITY", "FULLSCREEN", "BACK"};
 
 struct ToastBox { float x, y, w, h; };
-ToastBox toastBox(float ui, int mapW, int i, size_t len) {
-    float px = std::max(1.f, std::floor(2 * ui + 0.25f));
-    float w = (float(len) * 6.f) * px + 56 * ui, h = 28 * ui;
+ToastBox toastBox(float ui, int mapW, int i, float textW) {
+    float w = textW + 56 * ui, h = 28 * ui;
     return {(mapW - w) / 2, (14 + i * 34) * ui, w, h};
 }
 
@@ -88,7 +87,7 @@ bool Renderer::logAt(int px, int py, const Game& g, Vec2& world) const {
 
 int Renderer::toastAt(int px, int py) const {
     for (size_t i = 0; i < toasts_.size(); ++i) {
-        ToastBox b = toastBox(ui_, mapRect_.w, int(i), toasts_[i].text.size());
+        ToastBox b = toastBox(ui_, mapRect_.w, int(i), measure(toasts_[i].text, std::max(1.f, std::floor(2 * ui_ + 0.25f))));
         if (px >= b.x && px < b.x + b.w && py >= b.y && py < b.y + b.h) return toasts_[i].region;
     }
     return -1;
@@ -465,7 +464,7 @@ void Renderer::drawToasts(const Game&, const HudState& hud, double t) {
         const Toast& to = toasts_[i];
         float age = float(t - to.born);
         float a = std::min(age / 0.25f, 1.f) * std::min((6.f - age) / 0.8f, 1.f);
-        ToastBox b = toastBox(ui_, mapRect_.w, int(i), to.text.size());
+        ToastBox b = toastBox(ui_, mapRect_.w, int(i), measure(to.text, std::max(1.f, std::floor(2 * ui_ + 0.25f))));
         const bool captured = to.text.find("CAPTURED") != std::string::npos;
         const bool mine = !hud.autoplay && to.team == hud.player;
         SDL_Color edge = captured ? (mine ? col(120, 255, 150) : col(255, 120, 100)) : col(255, 150, 80);

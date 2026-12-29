@@ -18,9 +18,21 @@ constexpr float PI = 3.14159265f;
 constexpr float MM_X = 10, MM_Y = 52, MM_S = 170;
 
 struct Theme { SDL_Color body, dark, accent, glow; };
-inline const Theme FIRE_THEME  {{235, 90, 40, 255},  {85, 18, 8, 255},   {255, 215, 90, 255},  {255, 140, 40, 255}};
-inline const Theme WATER_THEME {{60, 150, 235, 255}, {10, 38, 100, 255}, {205, 242, 255, 255}, {90, 190, 255, 255}};
+// Team colours: ember orange vs sky blue. They differ in hue by ~170 degrees, stay distinguishable for
+// all common colour blindness, and neither is a saturated red next to a saturated blue.
+inline const Theme FIRE_THEME  {{226, 108, 50, 255}, {72, 32, 20, 255},  {255, 208, 128, 255}, {255, 152, 72, 255}};
+inline const Theme WATER_THEME {{58, 152, 228, 255}, {14, 46, 94, 255},  {196, 238, 255, 255}, {92, 200, 255, 255}};
 inline const Theme& theme(Empire e) { return e == Empire::Fire ? FIRE_THEME : WATER_THEME; }
+
+// Ground and interface palette (muted: colour and brightness are kept for what the player acts on)
+namespace pal {
+inline constexpr int FIRE_GROUND[3]  = {148, 108, 78};     // dry clay
+inline constexpr int WATER_GROUND[3] = {36, 62, 88};     // deep slate
+inline constexpr int PANEL[3]        = {20, 25, 34};
+inline constexpr int TEXT[3]         = {232, 236, 242};
+inline constexpr int MUTED[3]        = {140, 150, 168};
+inline constexpr int GOLD[3]         = {244, 204, 108};
+}
 
 inline SDL_Color col(int r, int g, int b, int a = 255) {
     return SDL_Color{uint8_t(std::clamp(r, 0, 255)), uint8_t(std::clamp(g, 0, 255)), uint8_t(std::clamp(b, 0, 255)),

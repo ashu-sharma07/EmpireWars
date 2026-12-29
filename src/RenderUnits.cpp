@@ -74,8 +74,13 @@ void Renderer::drawUnitFull(const Unit& u, double t) {
     const SDL_Color bodyLt = mix(body, col(255, 255, 255), 0.3f);
     const SDL_Color bodyDk = mix(body, th.dark, 0.5f);
 
-    // ground shadow
-    ellipse(feet.x + 1.2f, feet.y + 0.6f, r * (u.type == UnitType::Titan ? 1.15f : 0.95f), r * 0.36f, col(0, 0, 0, 92));
+    // ground shadow, inside a team-colour base ring (the one reliable team cue at any zoom)
+    {
+        const float rw = r * (u.type == UnitType::Titan ? 1.3f : 1.12f);
+        ellipse(feet.x, feet.y + 0.4f, rw + 1.f, r * 0.46f + 0.8f, col(10, 12, 20, 150));
+        ellipse(feet.x, feet.y + 0.4f, rw, r * 0.43f, withAlpha(th.glow, 200));
+        ellipse(feet.x + 0.8f, feet.y + 0.8f, rw - 1.6f, r * 0.43f - 1.3f, col(14, 16, 26, 200));
+    }
 
     // legs
     const bool legs = u.type != UnitType::Mage && u.type != UnitType::Emperor && u.type != UnitType::Lord;

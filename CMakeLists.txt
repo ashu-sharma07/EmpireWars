@@ -18,6 +18,7 @@ add_executable(EmpireWars
   src/Settings.cpp
   src/Audio.cpp
   src/Renderer.cpp
+  src/FontTTF.cpp
   src/RenderWorld.cpp
   src/RenderUnits.cpp
   src/RenderUI.cpp

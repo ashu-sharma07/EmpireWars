@@ -99,7 +99,7 @@ The world has rivers, mountain ridges and bridges. There is no pathfinding and t
 Everything is generated in code. There are no image or sound files.
 
 * **Units** are small animated characters with walking, weapon swings, death animations and scorch or wet marks where they fall. They simplify when the camera is far away.
-* **Terrain** has ash plains, obsidian and lava veins on Fire land, and shallows, deep water and ice on Water land, with glowing frontier lines, drifting cloud shadows, scenery, and floating embers or bubbles.
+* **Terrain** is a calm, desaturated clay (Fire) and slate (Water) ground. Territory shows as a smooth double-line frontier (ember orange on the Fire side, sky blue on the Water side) with a faint hairline between regions. Rivers, bridges, fords and mountains are smooth vector shapes in one drawing style (dark outline, flat two-tone faces, light from the top left, soft shadow to the bottom right). Scenery is sparse and appears only when zoomed in.
 * **Lighting**: a slow day/night cycle (7 minutes) tints the world while torches, windows, fireballs and mages light their surroundings.
 * **Castles** show damage (cracked walls, burning towers) when their Lord is hurt, and lower and raise a banner in the new colours when a region is captured.
 * **Effects**: Inferno and Tidal Surge shock waves, Titan slams, screen shake on big impacts, a short cinematic when an Emperor falls.
@@ -158,5 +158,37 @@ SDL_VIDEODRIVER=dummy ./build/EmpireWars --screenshot shot.bmp --at 120 --seed 7
 * `src/RenderWorld.cpp`: terrain, castles, decals, lighting and effects
 * `src/RenderUnits.cpp`: unit art and projectiles
 * `src/RenderUI.cpp`: HUD, minimap, menus, settings and pause screens
-* `src/FontData.hpp`: the built-in pixel font
+* `src/FontData.hpp`: the old pixel font, kept only as a fallback
+* `src/FontTTF.cpp`, `src/stb_truetype.h`: the embedded Rajdhani font and the public-domain TrueType rasteriser (see Credits)
 * `src/main.cpp`: window, input, game loop and command-line modes
+
+## Look and feel (v5)
+
+The v5 pass is cosmetic only. A 40-seed simulation fingerprint matches v4 exactly.
+
+What the research said, and what changed:
+
+* Readability beats richness. Strategy games keep terrain quieter than units, so the ground is now mid-dark and desaturated, and saturation is kept for units, castles, borders and the HUD.
+* Saturated red next to saturated blue vibrates (chromostereopsis). The territory colours are now muted clay and slate, and the team accents are ember orange and sky blue (close to the Okabe-Ito colour-blind-safe pair).
+* Borders are one smooth line, not several competing layers.
+* Detail depends on zoom. Scenery, region lines and floating embers fade out when zoomed out. Castle names sit on dark plates with the specialty icon so they read over any ground.
+* Every unit has a team-colour base ring.
+* One font. The pixel font is replaced by Rajdhani (anti-aliased, proportional).
+
+Measured on seed 5 at 1600x900 (tools/look_metrics.py), before and after, mid zoom:
+
+| | v4 | v5 |
+|---|---|---|
+| edge density | 15.1 | 9.2 |
+| high-frequency noise | 11.2 | 5.1 |
+| vivid-pixel share | 37.5% | 0.3% |
+| lightness difference between team grounds | 11 | 16 |
+| team ground colour difference (dE) | 66 | 44 |
+| colour-blind dE (protan / deutan / tritan) | 54 / 65 / 71 | 38 / 45 / 46 |
+
+The colour difference between the team grounds is lower than in v4 on purpose. The teams now separate by lightness and by the orange and cyan border lines instead of by loud red against blue.
+
+## Credits
+
+* Rajdhani SemiBold by Indian Type Foundry, SIL Open Font License 1.1 (`third_party/Rajdhani-OFL.txt`).
+* `stb_truetype.h` by Sean Barrett, public domain.

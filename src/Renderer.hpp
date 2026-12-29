@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 namespace ew {
 
@@ -146,14 +147,26 @@ private:
     void quad(Vec2 a, Vec2 b, Vec2 c, Vec2 d, SDL_Color col);
     void text(float x, float y, const std::string& s, float scale, SDL_Color c, int align = 0, bool shadow = true);
     void textPx(float sx, float sy, const std::string& s, float pxScale, SDL_Color c, int align, bool shadow);
+    void roundRect(float x, float y, float w, float h, float r, SDL_Color c);
+    void labelPlate(Vec2 p, const std::string& s, float scale, SDL_Color text, SDL_Color edge, float yOffPx, int icon = -1, SDL_Color iconCol = {0,0,0,0});
     void worldLabel(Vec2 p, const std::string& s, float scale, SDL_Color c, float yOffsetPx = 0);
-    float textWidth(const std::string& s, float scale) const { return (float(s.size()) * 6.f - 1.f) * scale; }
+    // width of a string at a text scale, in the current local units (matches what text() draws)
+    float textWidth(const std::string& s, float scale) const;
+    float measure(const std::string& s, float px) const;      // width in screen pixels at pixel scale px
 
     // textures
     void buildBaseTerrain();
     void updateTerrain(const Game& g, double t);
     void rebuildTerrain(const Game& g);
     void rebuildMinimap(const Game& g);
+    void buildContours(const Game& g, bool regions);
+    void buildGeometry(const Game& g);
+    void drawBorders(const Game& g, double t);
+    void drawRivers(const Game& g, double t);
+    void drawCrossings(const Game& g, double t);
+    void drawPeaks(double t);
+    void ribbon(const std::vector<GeoPoint>& pts, float widen, SDL_Color edge, SDL_Color centre);
+    void quadBox(Vec2 c, Vec2 axisA, float halfA, float halfB, SDL_Color col);   // rotated rectangle: axisA is a unit vector
     void buildClouds();
 
     // world pass
@@ -200,6 +213,10 @@ private:
     SDL_Texture*  clouds_ = nullptr;
     SDL_Texture*  mini_ = nullptr;
     int           glyphIdx_[256];
+    struct Atlas;                                        // baked TrueType glyphs for one pixel size
+    mutable std::unordered_map<int, Atlas*> atlases_;
+    Atlas* atlasFor(float px) const;
+    mutable bool ttfOk_ = false;
 
     // layout
     int   winW_ = 1280, winH_ = 800;
@@ -216,9 +233,14 @@ private:
     Blend blend_ = Blend::Normal;
 
     // terrain cache
-    std::vector<uint32_t> fireBase_, waterBase_, pixels_, glowPixF_, glowPixW_, miniPixels_;
-    std::vector<uint8_t>  fireVein_, waterVein_;
-    std::vector<uint32_t> rockBase_, riverBase_;
+    std::vector<uint32_t> fireBase_, waterBase_, pixels_, miniPixels_;
+    struct Seg { Vec2 a, b, n; };                   // line segment, n = unit normal pointing to the Water side
+    std::vector<Seg> frontier_;                     // contour of the Fire / Water frontier (rebuilt when ownership changes)
+    std::vector<Seg> regionLines_;                  // contours between regions (fixed per world)
+    uint32_t regionUid_ = 0, geoUid_ = 0;
+    struct Peak { Vec2 pos; float size; uint32_t seed; };
+    std::vector<Peak> peaks_;                       // mountain peaks sorted back to front
+    std::vector<float> crossR_;                     // river half-width at each crossing
     const std::vector<int>* selFlag_ = nullptr;     // selected unit ids for the current frame (sorted)
     std::vector<uint8_t>  nearCastle_;
     uint32_t terrainUid_ = 0, terrainVer_ = 0;

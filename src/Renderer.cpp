@@ -1,11 +1,27 @@
 #include "Renderer.hpp"
 
 #include "FontData.hpp"
+#include "FontTTF.hpp"
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_STATIC
+#include "stb_truetype.h"
+#pragma GCC diagnostic pop
 #include "RenderInternal.hpp"
 
 namespace ew {
 
 using namespace rd;
+
+struct Renderer::Atlas {
+    SDL_Texture* tex = nullptr;
+    stbtt_bakedchar ch[96];
+    float cap = 7.f;
+    bool ok = false;
+};
+
 
 // ======================================================== construction ====
 
@@ -41,6 +57,7 @@ Renderer::Renderer(SDL_Renderer* r, Settings& s) : ren_(r), set_(s) {
 }
 
 Renderer::~Renderer() {
+    for (auto& kv : atlases_) { if (kv.second->tex) SDL_DestroyTexture(kv.second->tex); delete kv.second; }
     for (SDL_Texture* t : {font_, terrain_, glowFire_, glowWater_, clouds_, mini_})
         if (t) SDL_DestroyTexture(t);
 }
@@ -274,27 +291,89 @@ void Renderer::text(float x, float y, const std::string& s, float scale, SDL_Col
     textPx(p.x, p.y, s, px, c, align, shadow);
 }
 
+// Bakes Rajdhani at a size whose capital letters are 7*px tall, which is what the old pixel font used.
+Renderer::Atlas* Renderer::atlasFor(float px) const {
+    const int key = int(px * 4.f + 0.5f);
+    auto it = atlases_.find(key);
+    if (it != atlases_.end()) return it->second;
+    Atlas* a = new Atlas();
+    atlases_[key] = a;
+    static stbtt_fontinfo info;
+    static bool inited = false;
+    if (!inited) { inited = stbtt_InitFont(&info, kFontTTF, 0) != 0; ttfOk_ = inited; }
+    if (!inited) return a;
+    // cap height in font units -> pixel size that gives 7*px
+    int x0, y0, x1, y1;
+    stbtt_GetCodepointBitmapBox(&info, 'H', 1.f, 1.f, &x0, &y0, &x1, &y1);
+    const float capUnits = float(y1 - y0);
+    const float scale = 7.f * px / (capUnits > 0 ? capUnits : 1.f);        // scale factor font-unit -> pixel
+    const float pxHeight = scale / stbtt_ScaleForPixelHeight(&info, 1.f);    // equivalent pixel height for BakeFontBitmap
+    int W = 512;
+    std::vector<unsigned char> alpha;
+    for (; W <= 2048; W *= 2) {
+        alpha.assign(size_t(W) * W, 0);
+        if (stbtt_BakeFontBitmap(kFontTTF, 0, pxHeight, alpha.data(), W, W, 32, 96, a->ch) > 0) { a->ok = true; break; }
+    }
+    if (!a->ok) return a;
+    a->cap = 7.f * px;
+    std::vector<uint32_t> rgba(size_t(W) * W);
+    for (size_t k = 0; k < rgba.size(); ++k) rgba[k] = (uint32_t(alpha[k]) << 24) | 0x00FFFFFFu;
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    a->tex = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, W, W);
+    if (a->tex) {
+        SDL_UpdateTexture(a->tex, nullptr, rgba.data(), W * 4);
+        SDL_SetTextureBlendMode(a->tex, SDL_BLENDMODE_BLEND);
+    } else a->ok = false;
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+    return a;
+}
+
+float Renderer::measure(const std::string& s, float px) const {
+    Atlas* a = atlasFor(px);
+    if (!a->ok) return (float(s.size()) * 6.f - 1.f) * px;
+    float w = 0;
+    for (unsigned char ch : s) {
+        int c = std::toupper(ch);
+        if (c >= 32 && c < 128) w += a->ch[c - 32].xadvance + px * 0.5f;
+    }
+    return w;
+}
+
+float Renderer::textWidth(const std::string& s, float scale) const {
+    const float px = std::max(1.f, std::floor(scale * xf_.s + 0.25f));
+    return measure(s, px) / std::max(0.01f, xf_.s);
+}
+
 void Renderer::textPx(float sx, float sy, const std::string& s, float px, SDL_Color c, int align, bool shadow) {
-    if (!font_ || s.empty()) return;
+    if (s.empty()) return;
+    Atlas* a = atlasFor(px);
+    if (!a->ok || !a->tex) return;
     flush();
     c = A(c);
-    float w = (float(s.size()) * 6.f - 1.f) * px;
+    const float w = measure(s, px);
     if (align == 1) sx -= w / 2.f;
     else if (align == 2) sx -= w;
+    const float base = std::floor(sy + a->cap + 0.5f);
+    const float off = std::max(1.f, std::floor(px * 0.5f));
     for (int pass = shadow ? 0 : 1; pass < 2; ++pass) {
-        SDL_Color k = pass == 0 ? SDL_Color{0, 0, 0, uint8_t(c.a * 0.75f)} : c;
-        SDL_SetTextureColorMod(font_, k.r, k.g, k.b);
-        SDL_SetTextureAlphaMod(font_, k.a);
-        float off = pass == 0 ? std::max(1.f, std::floor(px / 2)) : 0.f;
-        float cx = sx + off;
-        for (unsigned char ch : s) {
-            int gi = glyphIdx_[uint8_t(std::toupper(ch))];
-            if (gi >= 0) {
-                SDL_Rect src{(gi % 16) * 6, (gi / 16) * 8, 5, 7};
-                SDL_FRect dst{cx, sy + off, 5.f * px, 7.f * px};
-                SDL_RenderCopyF(ren_, font_, &src, &dst);
-            }
-            cx += 6 * px;
+        const SDL_Color k = pass == 0 ? SDL_Color{6, 8, 14, uint8_t(c.a * 0.8f)} : c;
+        SDL_SetTextureColorMod(a->tex, k.r, k.g, k.b);
+        SDL_SetTextureAlphaMod(a->tex, k.a);
+        float cx = std::floor(sx + 0.5f) + (pass == 0 ? off : 0.f);
+        const float by = base + (pass == 0 ? off : 0.f);
+        for (unsigned char chr : s) {
+            const int cc = std::toupper(chr);
+            if (cc < 32 || cc >= 128) continue;
+            stbtt_aligned_quad q;
+            float xp = 0, yp = 0;
+            const stbtt_bakedchar& b = a->ch[cc - 32];
+            int tw = 0, th = 0;
+            SDL_QueryTexture(a->tex, nullptr, nullptr, &tw, &th);
+            stbtt_GetBakedQuad(a->ch, tw, th, cc - 32, &xp, &yp, &q, 1);
+            SDL_Rect src{int(q.s0 * tw + 0.5f), int(q.t0 * th + 0.5f), int((q.s1 - q.s0) * tw + 0.5f), int((q.t1 - q.t0) * th + 0.5f)};
+            SDL_FRect dst{cx + q.x0, by + q.y0, q.x1 - q.x0, q.y1 - q.y0};
+            if (src.w > 0 && src.h > 0) SDL_RenderCopyF(ren_, a->tex, &src, &dst);
+            cx += b.xadvance + px * 0.5f;
         }
     }
 }
@@ -304,6 +383,32 @@ void Renderer::worldLabel(Vec2 p, const std::string& s, float scale, SDL_Color c
     float px = std::max(1.f, std::floor(scale * ui_ + 0.25f));
     textPx(sp.x, sp.y + yOff, s, px, c, 1, true);
 }
+
+// Rounded rectangle in current coordinates (r is clamped to half the shorter side).
+void Renderer::roundRect(float x, float y, float w, float h, float r, SDL_Color c) {
+    r = std::min(r, std::min(w, h) * 0.5f);
+    if (r < 0.5f) { rect(x, y, w, h, c); return; }
+    rect(x + r, y, w - 2 * r, h, c);
+    rect(x, y + r, r, h - 2 * r, c);
+    rect(x + w - r, y + r, r, h - 2 * r, c);
+    circle(x + r, y + r, r, c); circle(x + w - r, y + r, r, c);
+    circle(x + r, y + h - r, r, c); circle(x + w - r, y + h - r, r, c);
+}
+
+// Dark rounded plate under a world label so text stays readable over terrain, peaks and borders.
+void Renderer::labelPlate(Vec2 p, const std::string& s, float scale, SDL_Color text, SDL_Color edge, float yOffPx, int icon, SDL_Color iconCol) {
+    const float px = std::max(1.f, std::floor(scale * ui_ + 0.25f)), k = 1.f / std::max(0.01f, cam.zoom);
+    const float tw = measure(s, px), th = 7.f * px, pad = 4.f * px, ih = icon >= 0 ? th * 1.25f + pad * 0.5f : 0.f;
+    const float W = tw + pad * 2 + ih, H = th + pad * 1.2f;
+    const float left = -W * 0.5f, top = yOffPx - pad * 0.6f;
+    const float x = p.x + left * k, y = p.y + top * k, w = W * k, hh = H * k, rr = H * 0.5f * k;
+    roundRect(x - k, y - k, w + 2 * k, hh + 2 * k, rr + k, withAlpha(edge, 150));
+    roundRect(x, y, w, hh, rr, col(20, 25, 34, 215));
+    if (icon >= 0) drawIcon(icon, p.x + (left + pad + ih * 0.5f) * k, p.y + (top + H * 0.5f) * k, th * 1.25f * k, iconCol);
+    SDL_FPoint sp = P(p);
+    textPx(sp.x + ih * 0.5f, sp.y + yOffPx, s, px, text, 1, false);
+}
+
 
 bool Renderer::saveScreenshot(const char* path) {
     flush();

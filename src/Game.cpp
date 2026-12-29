@@ -281,6 +281,9 @@ float Game::abilityCooldown(Empire e) const {
 void Game::generateTerrain() {
     terrain.fill(uint8_t(Terrain::Plain));
     terrainDir.fill(0);
+    rivers.clear();
+    ridges.clear();
+    crossings.clear();
 
     auto nearCastle = [&](int x, int y, float capTiles, float lordTiles) {
         for (const Region& r : regions) {
@@ -303,11 +306,13 @@ void Game::generateTerrain() {
     };
 
     // ---- mountain ridges, with gaps (passes) every so often ----
-    const int ridges = 8;
-    for (int i = 0; i < ridges; ++i) {
+    const int ridgeCount = 8;
+    for (int i = 0; i < ridgeCount; ++i) {
         float x = 8 + rand01() * (GRID - 16), y = 8 + rand01() * (GRID - 16), h = rand01() * TWO_PI;
         const int len = 26 + int(rand01() * 26);
         int sinceGap = 0, gapLeft = 0;
+        std::vector<GeoPoint> stretch;
+        auto closeStretch = [&] { if (stretch.size() > 1) ridges.push_back(stretch); stretch.clear(); };
         for (int st = 0; st < len; ++st) {
             h += (rand01() - 0.5f) * 0.5f;
             x += std::cos(h) * 0.9f;
@@ -315,34 +320,42 @@ void Game::generateTerrain() {
             if (x < 3 || y < 3 || x > GRID - 4 || y > GRID - 4) break;
             ++sinceGap;
             if (gapLeft > 0) { --gapLeft; continue; }
-            if (sinceGap > 11 + int(rand01() * 6)) { gapLeft = 3 + int(rand01() * 2); sinceGap = 0; continue; }
-            stamp(x, y, std::max(1.1f, 1.5f + 0.8f * std::sin(st * 0.25f + i)), Terrain::Mountain, true);
+            if (sinceGap > 11 + int(rand01() * 6)) { gapLeft = 3 + int(rand01() * 2); sinceGap = 0; closeStretch(); continue; }
+            const float rad = std::max(1.1f, 1.5f + 0.8f * std::sin(st * 0.25f + i));
+            stamp(x, y, rad, Terrain::Mountain, true);
+            stretch.push_back({Vec2{x * TILE, y * TILE}, rad * TILE});
         }
+        closeStretch();
     }
 
     // ---- rivers crossing the whole map, with a few fords and bridges ----
-    const int rivers = 3;
-    for (int i = 0; i < rivers; ++i) {
+    const int riverCount = 3;
+    for (int i = 0; i < riverCount; ++i) {
         const bool horizontal = (i % 2 == 0);
         float x = horizontal ? 0.f : GRID * (0.2f + 0.6f * rand01());
         float y = horizontal ? GRID * (0.2f + 0.6f * rand01()) : 0.f;
         const float baseH = (horizontal ? 0.f : PI_F / 2) + (rand01() - 0.5f) * 0.35f;
         const float phase = rand01() * 6.f, amp = 0.45f + rand01() * 0.35f;
         std::vector<Vec2> path;
+        std::vector<GeoPoint> centre;
         for (int st = 0; st < GRID * 3; ++st) {
             float h = baseH + std::sin(st * 0.06f + phase) * amp + std::sin(st * 0.17f + phase * 2) * 0.18f;
             x += std::cos(h) * 0.9f;
             y += std::sin(h) * 0.9f;
             if (x < -1 || y < -1 || x > GRID + 1 || y > GRID + 1) break;
             path.push_back({x, y});
-            stamp(x, y, 1.35f + 0.3f * std::sin(st * 0.2f + i), Terrain::River, false);
+            const float rad = 1.35f + 0.3f * std::sin(st * 0.2f + i);
+            stamp(x, y, rad, Terrain::River, false);
+            centre.push_back({Vec2{x * TILE, y * TILE}, rad * TILE});
         }
+        rivers.push_back(centre);
         int at = 12 + int(rand01() * 10);
         while (at + 2 < int(path.size())) {
             const bool bridge = rand01() < 0.5f;
             const Vec2 c = path[at];
             Vec2 flow = path[at + 2] - path[at - 1];
             const bool flowHoriz = std::abs(flow.x) > std::abs(flow.y);
+            crossings.push_back({c * float(TILE), flow.normalized(), bridge});
             const int x0 = std::max(0, int(c.x - 2.5f)), x1 = std::min(GRID - 1, int(c.x + 2.5f));
             const int y0 = std::max(0, int(c.y - 2.5f)), y1 = std::min(GRID - 1, int(c.y + 2.5f));
             for (int yy = y0; yy <= y1; ++yy)
